@@ -24,7 +24,10 @@
             <input type="text" class="popup-filter-tabs" placeholder="" data-i18n="popupFilterTabsPlaceholder" />
         </div>
 
-        <div id="popup-yt-status" class="yt-status hidden" role="status" aria-live="polite"></div>
+        <div id="popup-yt-bar" class="yt-bar hidden" role="status" aria-live="polite">
+            <span id="popup-yt-status" class="yt-status-text"></span>
+            <button type="button" id="popup-yt-fetch-btn" class="btn btn-yt-fetch hidden"></button>
+        </div>
 
         <div class="popup-textarea-container">
             <textarea class="popup-textarea" spellcheck="false"></textarea>
