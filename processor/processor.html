@@ -22,7 +22,7 @@
 
         <section class="stats-grid">
             <div class="stat-card">
-                <span class="stat-label">Listos para procesar</span>
+                <span class="stat-label">Listos (completos)</span>
                 <strong id="stat-pending" class="stat-value accent">0</strong>
             </div>
             <div class="stat-card">
@@ -30,7 +30,7 @@
                 <strong id="stat-exported" class="stat-value">0</strong>
             </div>
             <div class="stat-card">
-                <span class="stat-label">Sin título (legados)</span>
+                <span class="stat-label">Parciales (abrir video)</span>
                 <strong id="stat-legacy" class="stat-value warn">0</strong>
             </div>
             <div class="stat-card">
@@ -42,10 +42,10 @@
         <section id="legacy-panel" class="panel panel-warn hidden">
             <div class="folder-row">
                 <div>
-                    <strong id="legacy-banner-text">Hay registros heredados de v0.3 sin título.</strong>
-                    <span class="muted">No se exportan hasta tener título. Puedes completarlos desde tus pestañas abiertas (sin red) o reabriendo el video en YouTube.</span>
+                    <strong id="legacy-banner-text">Hay registros parciales sin datos completos.</strong>
+                    <span class="muted">Solo se exportan a Obsidian los videos con título, canal y vistas/descripción. Al abrir cualquier video parcial en YouTube, la caja negra lo completa automáticamente sin peticiones por lotes.</span>
                 </div>
-                <button type="button" id="btn-fill-legacy-titles" class="btn">Completar títulos desde pestañas abiertas</button>
+                <button type="button" id="btn-fill-legacy-titles" class="btn hidden">Completar títulos desde pestañas abiertas</button>
             </div>
         </section>
 
@@ -93,7 +93,7 @@
                     </label>
                     <label class="toggle-exported">
                         <input type="checkbox" id="chk-show-legacy" />
-                        <span>Mostrar sin título (legados)</span>
+                        <span>Mostrar parciales (incompletos)</span>
                     </label>
                 </div>
             </div>

@@ -54,6 +54,7 @@
     "permissions": [
         "clipboardWrite",
         "notifications",
+        "offscreen",
         "storage",
         "tabs"
     ],

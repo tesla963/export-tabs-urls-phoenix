@@ -744,19 +744,22 @@
   }
 
   /**
-   * Determine whether a cached YouTube record is complete and ready to export to Obsidian.
-   * Legacy v0.3.0 records saved published/channel/views/description without `title`, so
-   * `title` must be a non-empty string to count as ready.
+   * Determine whether a cached YouTube record has full metadata and is ready to export to Obsidian.
+   * Requires:
+   * - non-empty `title`
+   * - non-empty `channel`
+   * - at least `views` or `description` (allows videos whose genuine description is empty,
+   *   while excluding partial v0.2.17 date-only / date+title records).
    * @param {Object|null|undefined} record
    * @returns {boolean}
    */
   function isBlackboxReady (record) {
-    return Boolean(
-      record &&
-      record.complete &&
-      typeof record.title === 'string' &&
-      record.title.trim() !== ''
-    )
+    if (!record || typeof record !== 'object') return false
+    const hasTitle = typeof record.title === 'string' && record.title.trim() !== ''
+    const hasChannel = typeof record.channel === 'string' && record.channel.trim() !== ''
+    const hasDesc = typeof record.description === 'string' && record.description.trim() !== ''
+    const hasViews = record.views !== undefined && record.views !== null && String(record.views).trim() !== ''
+    return Boolean(record.complete && hasTitle && hasChannel && (hasDesc || hasViews))
   }
 
   /**

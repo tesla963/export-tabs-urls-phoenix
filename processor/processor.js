@@ -79,13 +79,21 @@ function getPendingReady () {
   return allRecords.filter(function (v) { return ExportUtils.isBlackboxReady(v) && !v.exportedAt })
 }
 
-function getExportedReady () {
-  return allRecords.filter(function (v) { return ExportUtils.isBlackboxReady(v) && Boolean(v.exportedAt) })
+function getExportedRecords () {
+  return allRecords.filter(function (v) { return Boolean(v && v.exportedAt) })
 }
 
-function getLegacyNoTitle () {
+function getPartialRecords () {
   return allRecords.filter(function (v) {
-    return v && v.videoId && !ExportUtils.isBlackboxReady(v)
+    return v && v.videoId && !v.exportedAt && !ExportUtils.isBlackboxReady(v)
+  })
+}
+
+function getRichTitlelessLegacy () {
+  return getPartialRecords().filter(function (v) {
+    const hasTitle = typeof v.title === 'string' && v.title.trim() !== ''
+    const hasChannel = typeof v.channel === 'string' && v.channel.trim() !== ''
+    return !hasTitle && hasChannel
   })
 }
 
@@ -96,19 +104,27 @@ function renderTable () {
   const emptyState = document.getElementById('empty-state')
 
   const pending = getPendingReady()
-  const exported = getExportedReady()
-  const legacy = getLegacyNoTitle()
+  const exported = getExportedRecords()
+  const partial = getPartialRecords()
+  const richTitleless = getRichTitlelessLegacy()
 
   document.getElementById('stat-pending').textContent = String(pending.length)
   document.getElementById('stat-exported').textContent = String(exported.length)
-  document.getElementById('stat-legacy').textContent = String(legacy.length)
+  document.getElementById('stat-legacy').textContent = String(partial.length)
   document.getElementById('stat-total').textContent = String(allRecords.length)
 
   const legacyPanel = document.getElementById('legacy-panel')
   const legacyText = document.getElementById('legacy-banner-text')
-  if (legacy.length > 0) {
+  const fillBtn = document.getElementById('btn-fill-legacy-titles')
+  if (partial.length > 0) {
     legacyPanel.classList.remove('hidden')
-    legacyText.textContent = 'Hay ' + legacy.length + ' registro(s) heredados sin título.'
+    legacyText.textContent = 'Hay ' + partial.length + ' registro(s) parciales (sin canal/vistas/descripción completa).'
+    if (richTitleless.length > 0) {
+      fillBtn.classList.remove('hidden')
+      fillBtn.textContent = 'Completar títulos desde pestañas abiertas (' + richTitleless.length + ')'
+    } else {
+      fillBtn.classList.add('hidden')
+    }
   } else {
     legacyPanel.classList.add('hidden')
   }
@@ -126,7 +142,7 @@ function renderTable () {
 
   let rowsToShow = pending.slice()
   if (showExported) rowsToShow = rowsToShow.concat(exported)
-  if (showLegacy) rowsToShow = rowsToShow.concat(legacy)
+  if (showLegacy) rowsToShow = rowsToShow.concat(partial)
 
   tbody.textContent = ''
   if (rowsToShow.length === 0) {
@@ -137,16 +153,17 @@ function renderTable () {
 
   for (const v of rowsToShow) {
     const ready = ExportUtils.isBlackboxReady(v)
+    const hasTitle = typeof v.title === 'string' && v.title.trim() !== ''
     const tr = document.createElement('tr')
 
     const tdStatus = document.createElement('td')
     const badge = document.createElement('span')
-    if (!ready) {
-      badge.className = 'badge badge-legacy'
-      badge.textContent = 'Sin título'
-    } else if (v.exportedAt) {
+    if (v.exportedAt) {
       badge.className = 'badge badge-exported'
       badge.textContent = 'Exportado'
+    } else if (!ready) {
+      badge.className = 'badge badge-legacy'
+      badge.textContent = hasTitle ? 'Parcial' : 'Sin título'
     } else {
       badge.className = 'badge badge-pending'
       badge.textContent = 'Listo'
@@ -164,7 +181,7 @@ function renderTable () {
 
     const tdTitle = document.createElement('td')
     const videoUrl = v.url || ('https://www.youtube.com/watch?v=' + v.videoId)
-    if (ready) {
+    if (hasTitle) {
       const a = document.createElement('a')
       a.href = videoUrl
       a.target = '_blank'
@@ -208,7 +225,7 @@ async function reloadData () {
  * (ZERO network requests — reads tab.title directly from chrome.tabs.query).
  */
 async function fillLegacyTitlesFromOpenTabs () {
-  const legacy = getLegacyNoTitle()
+  const legacy = getRichTitlelessLegacy()
   if (legacy.length === 0) return
 
   const legacyById = {}
@@ -257,6 +274,65 @@ async function fillLegacyTitlesFromOpenTabs () {
   }
 }
 
+/**
+ * Copy text to clipboard reliably even when this tab does NOT have window focus
+ * (e.g. after Obsidian steals focus on video #1 of a 1-by-1 batch):
+ * 1. MV3 Offscreen document (`chrome.offscreen` reason CLIPBOARD) — focus-independent.
+ * 2. Local hidden `<textarea>` + `document.execCommand('copy')` (uses `clipboardWrite`).
+ * 3. `navigator.clipboard.writeText(text)` (when focused).
+ * @param {string} text
+ * @returns {Promise<{ ok: boolean, error?: string }>}
+ */
+async function writeClipboardReliable (text) {
+  const str = String(text ?? '')
+
+  // Layer 1: MV3 Offscreen document (works without focus)
+  try {
+    const offRes = await new Promise(function (resolve) {
+      chrome.runtime.sendMessage(
+        { type: 'COPY_TO_CLIPBOARD', text: str },
+        function (res) {
+          const err = ignoreRuntimeError()
+          if (err) {
+            resolve({ ok: false, error: err.message })
+            return
+          }
+          resolve(res || { ok: false, error: 'No response from service worker' })
+        }
+      )
+    })
+    if (offRes && offRes.ok) return { ok: true }
+  } catch (_) {}
+
+  // Layer 2: Hidden textarea + execCommand('copy') with clipboardWrite permission
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = str
+    ta.style.position = 'fixed'
+    ta.style.left = '-9999px'
+    ta.style.top = '0'
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    ta.setSelectionRange(0, str.length)
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    if (ok) return { ok: true }
+  } catch (_) {}
+
+  // Layer 3: Async Clipboard API fallback
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(str)
+      return { ok: true }
+    }
+  } catch (err) {
+    return { ok: false, error: err && err.message ? err.message : String(err) }
+  }
+
+  return { ok: false, error: 'All clipboard methods failed' }
+}
+
 function launchObsidianUri (uri) {
   // Clicking a hidden <a href="obsidian://..."> invokes the OS protocol handler
   // without opening extra browser tabs.
@@ -272,7 +348,7 @@ async function sendVideosToObsidian (limit) {
   if (isSending) return
   const pending = getPendingReady()
   if (pending.length === 0) {
-    setStatus('No hay videos listos pendientes para enviar.', 'ok')
+    setStatus('No hay videos completos pendientes para enviar.', 'ok')
     return
   }
 
@@ -297,11 +373,10 @@ async function sendVideosToObsidian (limit) {
 
     setStatus('Enviando a Obsidian (' + (i + 1) + '/' + batch.length + '): ' + video.title)
 
-    try {
-      await navigator.clipboard.writeText(note)
-    } catch (_) {
+    const copyRes = await writeClipboardReliable(note)
+    if (!copyRes.ok) {
       clipErrors += 1
-      setStatus('Error escribiendo al portapapeles en el video ' + (i + 1) + '. Mantén esta pestaña enfocada e inténtalo de nuevo.', 'err')
+      setStatus('Error escribiendo al portapapeles en el video ' + (i + 1) + ' (' + (copyRes.error || 'sin detalle') + '). No se marcó como exportado.', 'err')
       break
     }
 

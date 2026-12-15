@@ -111,9 +111,10 @@
 
   /**
    * Deduplicated black-box capture:
-   * - If `videoId` already exists with `complete: true` and a non-empty `title`, skip (saved once per video).
-   * - If an existing legacy record lacks `title`, enrich it with the captured `title` and fields while
-   *   preserving any prior `exportedAt`.
+   * - If `videoId` already exists and satisfies `isBlackboxReady` (full title + channel + views/desc),
+   *   skip (saved once per video).
+   * - If an existing record is partial (legacy v0.2.17 date-only or v0.3.0 without title),
+   *   enrich it with the newly captured fields while preserving any prior `exportedAt`.
    * @param {Object} entry
    * @returns {Promise<{ saved: boolean, reason: string }>}
    */
@@ -122,25 +123,35 @@
       return { saved: false, reason: 'invalid' }
     }
     const existing = await getVideo(entry.videoId)
-    const hasExistingTitle = Boolean(existing && typeof existing.title === 'string' && existing.title.trim() !== '')
-    if (existing && existing.complete && hasExistingTitle) {
+    const isReady = root.ExportUtils && root.ExportUtils.isBlackboxReady
+    if (existing && (isReady ? isReady(existing) : (existing.complete && existing.title))) {
       return { saved: false, reason: 'duplicate' }
     }
 
     const cleanTitle = typeof entry.title === 'string' ? entry.title.trim() : ''
+    const existingTitle = existing && typeof existing.title === 'string' ? existing.title.trim() : ''
+    const finalTitle = cleanTitle || existingTitle
+    const finalChannel = entry.channel || (existing && existing.channel) || null
+    const finalViews = entry.views !== undefined && entry.views !== null && entry.views !== ''
+      ? String(entry.views)
+      : ((existing && existing.views) || null)
+    const finalDesc = typeof entry.description === 'string'
+      ? entry.description
+      : ((existing && typeof existing.description === 'string') ? existing.description : null)
+
+    const hasChannel = typeof finalChannel === 'string' && finalChannel.trim() !== ''
+    const hasDesc = typeof finalDesc === 'string' && finalDesc.trim() !== ''
+    const hasViews = finalViews !== null && String(finalViews).trim() !== ''
+
     const record = {
       videoId: entry.videoId,
-      title: cleanTitle || (hasExistingTitle ? existing.title.trim() : ''),
+      title: finalTitle,
       url: entry.url || (existing && existing.url) || ('https://www.youtube.com/watch?v=' + entry.videoId),
       published: entry.published || (existing && existing.published) || null,
-      channel: entry.channel || (existing && existing.channel) || null,
-      views: entry.views !== undefined && entry.views !== null && entry.views !== ''
-        ? String(entry.views)
-        : ((existing && existing.views) || null),
-      description: typeof entry.description === 'string'
-        ? entry.description
-        : ((existing && typeof existing.description === 'string') ? existing.description : null),
-      complete: Boolean(cleanTitle || hasExistingTitle),
+      channel: finalChannel,
+      views: finalViews,
+      description: finalDesc,
+      complete: Boolean(finalTitle && hasChannel && (hasDesc || hasViews)),
       capturedAt: (existing && existing.capturedAt) || Date.now(),
       exportedAt: (existing && existing.exportedAt) || null
     }
