@@ -5,23 +5,20 @@
     "version": "0.2.16",
     "default_locale": "en_US",
     "icons": {
-        "16": "img/icon.svg",
-        "48": "img/icon.svg",
-        "128": "img/icon.svg"
+        "16": "img/icon16.png",
+        "32": "img/icon32.png",
+        "48": "img/icon48.png",
+        "128": "img/icon128.png"
     },
     "action": {
-        "default_icon": "img/icon.svg",
+        "default_icon": {
+            "16": "img/icon16.png",
+            "32": "img/icon32.png",
+            "48": "img/icon48.png",
+            "128": "img/icon128.png"
+        },
         "default_title": "__MSG_appButtonDesc__",
-        "default_popup": "popup/popup.html",
-        "theme_icons": [{
-            "light": "img/icon_dark-theme.svg",
-            "dark": "img/icon.svg",
-            "size": 16
-        }, {
-            "light": "img/icon_dark-theme.svg",
-            "dark": "img/icon.svg",
-            "size": 32
-        }]
+        "default_popup": "popup/popup.html"
     },
     "options_ui": {
         "page": "options/options.html"
@@ -31,11 +28,5 @@
         "notifications",
         "storage",
         "tabs"
-    ],
-    "browser_specific_settings": {
-      "gecko": {
-        "id": "{b304d0a6-ed8c-40f5-93a6-82a60c540801}",
-        "strict_min_version": "109.0"
-      }
-    }
+    ]
 }

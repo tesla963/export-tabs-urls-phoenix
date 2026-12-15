@@ -211,7 +211,7 @@ function copyToClipboard () {
     chrome.notifications.create('ExportTabsURLsPhoenix', {
       'type': 'basic',
       'title': chrome.i18n.getMessage('appName'),
-      'iconUrl': '../img/icon.svg',
+      'iconUrl': '../img/icon128.png',
       'message': chrome.i18n.getMessage(message)
     })
   }
