@@ -1,18 +1,30 @@
 /**
  * Extension tab UI for processing passively captured YouTube videos ("Caja negra")
- * into Obsidian Markdown notes inside `Por-Ordenar/` via File System Access API
- * (or .zip download fallback).
+ * into Obsidian Markdown notes inside `Por-Ordenar/`.
+ *
+ * Primary Brave-compatible export: `obsidian://new?vault=...&file=Por-Ordenar/...&clipboard=true&silent=true`
+ * (the exact mechanism used by the official Obsidian Web Clipper: zero URL length limit,
+ * auto-creates `Por-Ordenar/`, zero File System Access API dependency).
+ * Runs 1-by-1 with a 900 ms pause so Obsidian reads each clipboard payload cleanly without
+ * opening extra browser tabs, and requires explicit confirmation before marking videos exported.
  */
 'use strict'
 
-const HANDLE_KEY = 'obsidianVaultDir'
 const THEME_KEY = 'theme'
+const OBSIDIAN_CONFIG_KEY = 'obsidianProcessorConfig'
+const SEND_DELAY_MS = 900
 
-let allVideos = []
-let savedDirHandle = null
+let allRecords = []
+let isSending = false
+let stopRequested = false
+let sentAwaitingConfirmation = []
 
 function ignoreRuntimeError () {
   return chrome && chrome.runtime ? chrome.runtime.lastError : null
+}
+
+function sleep (ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms) })
 }
 
 function applySavedTheme (savedTheme) {
@@ -36,42 +48,85 @@ function setStatus (text, variant) {
   el.className = 'status-banner' + (variant ? ' ' + variant : '')
 }
 
-function getPendingVideos () {
-  return allVideos.filter(function (v) { return v.complete && !v.exportedAt })
+function renderConfirmBar () {
+  const bar = document.getElementById('confirm-bar')
+  const txt = document.getElementById('confirm-text')
+  if (!bar || !txt) return
+  if (sentAwaitingConfirmation.length === 0) {
+    bar.classList.add('hidden')
+    txt.textContent = ''
+    return
+  }
+  const folder = getObsidianConfig().folderName
+  txt.textContent = 'Se enviaron ' + sentAwaitingConfirmation.length + ' nota(s) a Obsidian (' + folder + '/). Comprueba en Obsidian que se crearon antes de marcarlas como exportadas:'
+  bar.classList.remove('hidden')
 }
 
-function renderFolderLabel () {
-  const label = document.getElementById('folder-label')
-  if (!label) return
-  if (savedDirHandle) {
-    const isPorOrdenar = savedDirHandle.name.toLowerCase() === 'por-ordenar'
-    label.textContent = isPorOrdenar
-      ? savedDirHandle.name + '/'
-      : savedDirHandle.name + '/Por-Ordenar/'
-    label.classList.remove('muted')
-  } else {
-    label.innerHTML = 'Ninguna seleccionada (elige <code>Main_Info</code> o <code>Por-Ordenar</code>)'
-    label.classList.add('muted')
+function getObsidianConfig () {
+  const vaultInput = document.getElementById('input-vault')
+  const folderInput = document.getElementById('input-folder')
+  return {
+    vaultName: (vaultInput && vaultInput.value.trim()) || 'Main_Info',
+    folderName: (folderInput && folderInput.value.trim().replace(/^\/+|\/+$/g, '')) || 'Por-Ordenar'
   }
+}
+
+function saveObsidianConfig () {
+  chrome.storage.local.set({ [OBSIDIAN_CONFIG_KEY]: getObsidianConfig() }, ignoreRuntimeError)
+}
+
+function getPendingReady () {
+  return allRecords.filter(function (v) { return ExportUtils.isBlackboxReady(v) && !v.exportedAt })
+}
+
+function getExportedReady () {
+  return allRecords.filter(function (v) { return ExportUtils.isBlackboxReady(v) && Boolean(v.exportedAt) })
+}
+
+function getLegacyNoTitle () {
+  return allRecords.filter(function (v) {
+    return v && v.videoId && !ExportUtils.isBlackboxReady(v)
+  })
 }
 
 function renderTable () {
   const showExported = document.getElementById('chk-show-exported').checked
+  const showLegacy = document.getElementById('chk-show-legacy').checked
   const tbody = document.getElementById('videos-tbody')
   const emptyState = document.getElementById('empty-state')
-  const pending = getPendingVideos()
-  const exported = allVideos.filter(function (v) { return v.complete && Boolean(v.exportedAt) })
+
+  const pending = getPendingReady()
+  const exported = getExportedReady()
+  const legacy = getLegacyNoTitle()
 
   document.getElementById('stat-pending').textContent = String(pending.length)
   document.getElementById('stat-exported').textContent = String(exported.length)
-  document.getElementById('stat-total').textContent = String(pending.length + exported.length)
+  document.getElementById('stat-legacy').textContent = String(legacy.length)
+  document.getElementById('stat-total').textContent = String(allRecords.length)
 
-  document.getElementById('btn-process-fs').disabled = pending.length === 0
-  document.getElementById('btn-process-zip').disabled = pending.length === 0
+  const legacyPanel = document.getElementById('legacy-panel')
+  const legacyText = document.getElementById('legacy-banner-text')
+  if (legacy.length > 0) {
+    legacyPanel.classList.remove('hidden')
+    legacyText.textContent = 'Hay ' + legacy.length + ' registro(s) heredados sin título.'
+  } else {
+    legacyPanel.classList.add('hidden')
+  }
 
-  const rowsToShow = showExported
-    ? pending.concat(exported)
-    : pending
+  document.getElementById('btn-send-one').disabled = isSending || pending.length === 0
+  document.getElementById('btn-send-all').disabled = isSending || pending.length === 0
+  document.getElementById('btn-process-zip').disabled = isSending || pending.length === 0
+
+  const stopBtn = document.getElementById('btn-stop')
+  if (isSending) {
+    stopBtn.classList.remove('hidden')
+  } else {
+    stopBtn.classList.add('hidden')
+  }
+
+  let rowsToShow = pending.slice()
+  if (showExported) rowsToShow = rowsToShow.concat(exported)
+  if (showLegacy) rowsToShow = rowsToShow.concat(legacy)
 
   tbody.textContent = ''
   if (rowsToShow.length === 0) {
@@ -81,12 +136,21 @@ function renderTable () {
   emptyState.classList.add('hidden')
 
   for (const v of rowsToShow) {
+    const ready = ExportUtils.isBlackboxReady(v)
     const tr = document.createElement('tr')
 
     const tdStatus = document.createElement('td')
     const badge = document.createElement('span')
-    badge.className = 'badge ' + (v.exportedAt ? 'badge-exported' : 'badge-pending')
-    badge.textContent = v.exportedAt ? 'Exportado' : 'Pendiente'
+    if (!ready) {
+      badge.className = 'badge badge-legacy'
+      badge.textContent = 'Sin título'
+    } else if (v.exportedAt) {
+      badge.className = 'badge badge-exported'
+      badge.textContent = 'Exportado'
+    } else {
+      badge.className = 'badge badge-pending'
+      badge.textContent = 'Listo'
+    }
     tdStatus.appendChild(badge)
 
     const tdPub = document.createElement('td')
@@ -99,12 +163,25 @@ function renderTable () {
     tdViews.textContent = ExportUtils.formatViewCount(v.views) || '—'
 
     const tdTitle = document.createElement('td')
-    const a = document.createElement('a')
-    a.href = v.url || ('https://www.youtube.com/watch?v=' + v.videoId)
-    a.target = '_blank'
-    a.rel = 'noopener noreferrer'
-    a.textContent = v.title || v.videoId
-    tdTitle.appendChild(a)
+    const videoUrl = v.url || ('https://www.youtube.com/watch?v=' + v.videoId)
+    if (ready) {
+      const a = document.createElement('a')
+      a.href = videoUrl
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      a.textContent = v.title
+      tdTitle.appendChild(a)
+    } else {
+      const span = document.createElement('span')
+      span.className = 'title-missing'
+      span.textContent = 'sin título (reabre el video) '
+      const a = document.createElement('a')
+      a.href = videoUrl
+      a.target = '_blank'
+      a.rel = 'noopener noreferrer'
+      a.textContent = '[abrir en YouTube]'
+      tdTitle.append(span, a)
+    }
 
     const tdDesc = document.createElement('td')
     const descLen = typeof v.description === 'string' ? v.description.length : 0
@@ -117,132 +194,154 @@ function renderTable () {
 
 async function reloadData () {
   const map = await YtCache.readAllFromIdb()
-  allVideos = Object.values(map)
-    .filter(function (v) { return v && v.videoId && v.complete })
+  allRecords = Object.values(map)
+    .filter(function (v) { return v && v.videoId })
     .sort(function (a, b) { return (b.capturedAt || 0) - (a.capturedAt || 0) })
 
-  savedDirHandle = await YtCache.loadHandle(HANDLE_KEY)
-  renderFolderLabel()
   renderTable()
-
+  renderConfirmBar()
   chrome.runtime.sendMessage({ type: 'YT_BLACKBOX_REFRESH_STATS' }, ignoreRuntimeError)
 }
 
-async function pickFolder () {
-  if (typeof window.showDirectoryPicker !== 'function') {
-    setStatus('Este navegador no soporta File System Access API. Usa «Descargar .zip (Por-Ordenar)».', 'err')
-    return null
-  }
-  try {
-    const handle = await window.showDirectoryPicker({
-      id: 'obsidian-vault',
-      mode: 'readwrite'
-    })
-    savedDirHandle = handle
-    await YtCache.saveHandle(HANDLE_KEY, handle)
-    renderFolderLabel()
-    setStatus('Carpeta seleccionada: ' + handle.name, 'ok')
-    return handle
-  } catch (err) {
-    if (err && err.name === 'AbortError') return null
-    setStatus('No se pudo seleccionar la carpeta: ' + (err && err.message ? err.message : String(err)), 'err')
-    return null
-  }
-}
+/**
+ * Fill missing titles on legacy v0.3 records locally from currently open Brave tabs
+ * (ZERO network requests — reads tab.title directly from chrome.tabs.query).
+ */
+async function fillLegacyTitlesFromOpenTabs () {
+  const legacy = getLegacyNoTitle()
+  if (legacy.length === 0) return
 
-async function ensureWritePermission (dirHandle) {
-  const opts = { mode: 'readwrite' }
-  if ((await dirHandle.queryPermission(opts)) === 'granted') return true
-  return (await dirHandle.requestPermission(opts)) === 'granted'
-}
+  const legacyById = {}
+  for (const r of legacy) legacyById[r.videoId] = r
 
-async function fileExistsInDir (dirHandle, fileName) {
-  try {
-    await dirHandle.getFileHandle(fileName, { create: false })
-    return true
-  } catch (err) {
-    if (err && err.name === 'NotFoundError') return false
-    throw err
-  }
-}
-
-async function processToFolder () {
-  const pending = getPendingVideos()
-  if (pending.length === 0) {
-    setStatus('No hay videos pendientes para procesar.', 'ok')
-    return
-  }
-
-  let baseHandle = savedDirHandle
-  if (!baseHandle) {
-    baseHandle = await pickFolder()
-    if (!baseHandle) return
-  }
-
-  let granted = false
-  try {
-    granted = await ensureWritePermission(baseHandle)
-  } catch (_) {
-    granted = false
-  }
-  if (!granted) {
-    setStatus('Permiso de escritura denegado sobre la carpeta. Vuelve a elegirla para conceder acceso.', 'err')
-    return
-  }
-
-  let targetDir = baseHandle
-  try {
-    if (baseHandle.name.toLowerCase() !== 'por-ordenar') {
-      targetDir = await baseHandle.getDirectoryHandle('Por-Ordenar', { create: true })
-    }
-  } catch (err) {
-    setStatus('No se pudo abrir/crear la carpeta Por-Ordenar: ' + (err && err.message ? err.message : String(err)), 'err')
-    return
-  }
-
-  let created = 0
-  let skippedExisting = 0
-  let errors = 0
-
-  document.getElementById('btn-process-fs').disabled = true
-  setStatus('Procesando ' + pending.length + ' video(s) hacia Por-Ordenar/…')
-
-  for (let i = 0; i < pending.length; i++) {
-    const video = pending[i]
-    const fileName = ExportUtils.buildObsidianFileName(video)
-    try {
-      const exists = await fileExistsInDir(targetDir, fileName)
-      if (exists) {
-        skippedExisting += 1
-        await YtCache.markExported([video.videoId])
-      } else {
-        const noteContent = ExportUtils.formatObsidianNote(video)
-        const fileHandle = await targetDir.getFileHandle(fileName, { create: true })
-        const writable = await fileHandle.createWritable()
-        await writable.write(noteContent)
-        await writable.close()
-        created += 1
-        await YtCache.markExported([video.videoId])
+  const tabs = await new Promise(function (resolve) {
+    chrome.tabs.query({}, function (res) {
+      if (ignoreRuntimeError() || !Array.isArray(res)) {
+        resolve([])
+        return
       }
-    } catch (_) {
-      errors += 1
+      resolve(res)
+    })
+  })
+
+  let updated = 0
+  for (const tab of tabs) {
+    if (!tab || !tab.url || !tab.title) continue
+    const vid = ExportUtils.extractYouTubeVideoId(tab.url)
+    if (!vid || !legacyById[vid]) continue
+
+    const cleanTitle = String(tab.title).replace(/\s*-\s*YouTube\s*$/i, '').trim()
+    if (!cleanTitle || cleanTitle === 'YouTube') continue
+
+    const existing = legacyById[vid]
+    const res = await YtCache.saveCapturedIfNew({
+      videoId: vid,
+      title: cleanTitle,
+      url: 'https://www.youtube.com/watch?v=' + vid,
+      published: existing.published || null,
+      channel: existing.channel || null,
+      views: existing.views || null,
+      description: typeof existing.description === 'string' ? existing.description : null
+    })
+    if (res.saved) {
+      updated += 1
+      delete legacyById[vid]
     }
-    setStatus('Procesando… (' + (i + 1) + '/' + pending.length + ')')
   }
 
   await reloadData()
-  const remaining = getPendingVideos().length
-  const summary = 'Listo: ' + created + ' creadas, ' + skippedExisting + ' omitidas (ya existían), ' + errors + ' errores. Quedan ' + remaining + ' pendientes.'
-  setStatus(summary, errors > 0 ? 'err' : 'ok')
+  if (updated > 0) {
+    setStatus('Se completaron ' + updated + ' título(s) desde tus pestañas abiertas (sin peticiones a YouTube).', 'ok')
+  } else {
+    setStatus('Ninguna de las pestañas abiertas coincidió con los registros sin título. Ábrelos desde el enlace [abrir en YouTube].')
+  }
 }
 
-async function processToZip () {
-  const pending = getPendingVideos()
+function launchObsidianUri (uri) {
+  // Clicking a hidden <a href="obsidian://..."> invokes the OS protocol handler
+  // without opening extra browser tabs.
+  const a = document.createElement('a')
+  a.href = uri
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+}
+
+async function sendVideosToObsidian (limit) {
+  if (isSending) return
+  const pending = getPendingReady()
   if (pending.length === 0) {
-    setStatus('No hay videos pendientes para exportar.', 'ok')
+    setStatus('No hay videos listos pendientes para enviar.', 'ok')
     return
   }
 
+  const batch = typeof limit === 'number' ? pending.slice(0, limit) : pending.slice()
+  const cfg = getObsidianConfig()
+  saveObsidianConfig()
+
+  isSending = true
+  stopRequested = false
+  sentAwaitingConfirmation = []
+  renderConfirmBar()
+  renderTable()
+
+  let sentCount = 0
+  let clipErrors = 0
+
+  for (let i = 0; i < batch.length; i++) {
+    if (stopRequested) break
+    const video = batch[i]
+    const note = ExportUtils.formatObsidianNote(video)
+    const uri = ExportUtils.buildObsidianUri(video, cfg)
+
+    setStatus('Enviando a Obsidian (' + (i + 1) + '/' + batch.length + '): ' + video.title)
+
+    try {
+      await navigator.clipboard.writeText(note)
+    } catch (_) {
+      clipErrors += 1
+      setStatus('Error escribiendo al portapapeles en el video ' + (i + 1) + '. Mantén esta pestaña enfocada e inténtalo de nuevo.', 'err')
+      break
+    }
+
+    launchObsidianUri(uri)
+    sentAwaitingConfirmation.push(video.videoId)
+    sentCount += 1
+
+    if (i + 1 < batch.length && !stopRequested) {
+      await sleep(SEND_DELAY_MS)
+    }
+  }
+
+  isSending = false
+  renderTable()
+  renderConfirmBar()
+
+  if (clipErrors === 0) {
+    const suffix = stopRequested ? ' (detenido por el usuario)' : ''
+    setStatus('Enviados ' + sentCount + ' video(s) a Obsidian' + suffix + '. Verifica en ' + cfg.folderName + '/ y pulsa «Confirmar y marcar como exportados».', 'ok')
+  }
+}
+
+async function confirmExported () {
+  if (sentAwaitingConfirmation.length === 0) return
+  const ids = sentAwaitingConfirmation.slice()
+  sentAwaitingConfirmation = []
+  const count = await YtCache.markExported(ids)
+  await reloadData()
+  setStatus('Confirmado: ' + count + ' video(s) marcados como exportados. Quedan ' + getPendingReady().length + ' pendientes.', 'ok')
+}
+
+async function processToZip () {
+  const pending = getPendingReady()
+  if (pending.length === 0) {
+    setStatus('No hay videos listos pendientes para exportar.', 'ok')
+    return
+  }
+
+  const cfg = getObsidianConfig()
+  const folder = cfg.folderName
   const usedNames = new Set()
   const zipEntries = []
   const exportedIds = []
@@ -252,7 +351,7 @@ async function processToZip () {
     if (usedNames.has(fileName.toLowerCase())) continue
     usedNames.add(fileName.toLowerCase())
     zipEntries.push({
-      name: 'Por-Ordenar/' + fileName,
+      name: folder + '/' + fileName,
       content: ExportUtils.formatObsidianNote(video)
     })
     exportedIds.push(video.videoId)
@@ -263,7 +362,7 @@ async function processToZip () {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = ExportUtils.generateIsoLikeDateString() + '_Por-Ordenar.zip'
+  a.download = ExportUtils.generateIsoLikeDateString() + '_' + folder + '.zip'
   a.style.display = 'none'
   document.body.appendChild(a)
   a.click()
@@ -272,24 +371,49 @@ async function processToZip () {
 
   await YtCache.markExported(exportedIds)
   await reloadData()
-  setStatus('ZIP descargado con ' + zipEntries.length + ' nota(s) en Por-Ordenar/ y marcadas como exportadas.', 'ok')
+  setStatus('ZIP descargado con ' + zipEntries.length + ' nota(s) en ' + folder + '/ y marcadas como exportadas.', 'ok')
 }
 
 window.addEventListener('load', function () {
-  chrome.storage.local.get({ [THEME_KEY]: null }, function (items) {
-    if (!ignoreRuntimeError() && items) {
+  chrome.storage.local.get(
+    { [THEME_KEY]: null, [OBSIDIAN_CONFIG_KEY]: null },
+    function (items) {
+      if (ignoreRuntimeError() || !items) return
       applySavedTheme(items[THEME_KEY])
+      const cfg = items[OBSIDIAN_CONFIG_KEY]
+      if (cfg && typeof cfg === 'object') {
+        if (cfg.vaultName) document.getElementById('input-vault').value = cfg.vaultName
+        if (cfg.folderName) document.getElementById('input-folder').value = cfg.folderName
+      }
     }
-  })
+  )
+
+  document.getElementById('input-vault').addEventListener('change', saveObsidianConfig)
+  document.getElementById('input-folder').addEventListener('change', saveObsidianConfig)
 
   document.getElementById('btn-refresh').addEventListener('click', function () {
     setStatus('')
     reloadData()
   })
-  document.getElementById('btn-pick-folder').addEventListener('click', pickFolder)
-  document.getElementById('btn-process-fs').addEventListener('click', processToFolder)
+  document.getElementById('btn-fill-legacy-titles').addEventListener('click', fillLegacyTitlesFromOpenTabs)
+  document.getElementById('btn-send-one').addEventListener('click', function () {
+    sendVideosToObsidian(1)
+  })
+  document.getElementById('btn-send-all').addEventListener('click', function () {
+    sendVideosToObsidian(null)
+  })
+  document.getElementById('btn-stop').addEventListener('click', function () {
+    stopRequested = true
+  })
+  document.getElementById('btn-confirm-exported').addEventListener('click', confirmExported)
+  document.getElementById('btn-discard-confirm').addEventListener('click', function () {
+    sentAwaitingConfirmation = []
+    renderConfirmBar()
+    setStatus('No se marcaron como exportados; siguen pendientes.')
+  })
   document.getElementById('btn-process-zip').addEventListener('click', processToZip)
   document.getElementById('chk-show-exported').addEventListener('change', renderTable)
+  document.getElementById('chk-show-legacy').addEventListener('change', renderTable)
 
   reloadData()
 })

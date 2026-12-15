@@ -188,13 +188,20 @@ function renderBlackboxSummary () {
   var rows = Object.values(ytMetadataCache)
   var captured = 0
   var pending = 0
+  var legacyNoTitle = 0
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i]
-    if (!row || !row.complete) continue
+    if (!row || !row.videoId) continue
+    if (!ExportUtils.isBlackboxReady(row)) {
+      legacyNoTitle += 1
+      continue
+    }
     captured += 1
     if (!row.exportedAt) pending += 1
   }
-  popupBlackboxStatus.textContent = 'Caja negra: ' + pending + ' pendiente(s) · ' + captured + ' capturado(s)'
+  var summary = 'Caja negra: ' + pending + ' listo(s) · ' + captured + ' capturado(s)'
+  if (legacyNoTitle > 0) summary += ' · ' + legacyNoTitle + ' sin título'
+  popupBlackboxStatus.textContent = summary
 }
 
 function reloadYtCacheAndUpdate () {

@@ -743,6 +743,42 @@
     return out
   }
 
+  /**
+   * Determine whether a cached YouTube record is complete and ready to export to Obsidian.
+   * Legacy v0.3.0 records saved published/channel/views/description without `title`, so
+   * `title` must be a non-empty string to count as ready.
+   * @param {Object|null|undefined} record
+   * @returns {boolean}
+   */
+  function isBlackboxReady (record) {
+    return Boolean(
+      record &&
+      record.complete &&
+      typeof record.title === 'string' &&
+      record.title.trim() !== ''
+    )
+  }
+
+  /**
+   * Build an `obsidian://new` URI that reads note content from the system clipboard
+   * (`clipboard=true&silent=true`), avoiding URL length limits for 5,000+ char descriptions
+   * and automatically creating the target folder (e.g. `Por-Ordenar/`) inside the vault.
+   * @param {{ title?: string, published?: string|null, videoId?: string }} video
+   * @param {{ vaultName?: string, folderName?: string }} [opts]
+   * @returns {string}
+   */
+  function buildObsidianUri (video, opts) {
+    const options = opts || {}
+    const vaultName = String(options.vaultName || 'Main_Info').trim() || 'Main_Info'
+    const folderName = String(options.folderName || 'Por-Ordenar').replace(/^\/+|\/+$/g, '').trim()
+    const fileNameNoExt = buildObsidianFileName(video).replace(/\.md$/i, '')
+    const filePath = folderName ? (folderName + '/' + fileNameNoExt) : fileNameNoExt
+
+    return 'obsidian://new?vault=' + encodeURIComponent(vaultName)
+      + '&file=' + encodeURIComponent(filePath)
+      + '&clipboard=true&silent=true'
+  }
+
   const api = {
     escapeHtml,
     escapeCsvField,
@@ -754,11 +790,13 @@
     extractPublishDateFromYouTubeHtml,
     extractYouTubeMetadataFromHtml,
     normalizeYouTubeCacheEntry,
+    isBlackboxReady,
     formatCsv,
     formatJson,
     formatMarkdown,
     formatNetscapeHtml,
     buildObsidianFileName,
+    buildObsidianUri,
     formatObsidianNote,
     buildStoreZip,
     generateIsoLikeDateString

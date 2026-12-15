@@ -111,8 +111,9 @@
 
   /**
    * Deduplicated black-box capture:
-   * - If `videoId` already exists with `complete: true` and a title, skip (saved once per video).
-   * - Otherwise store the full captured record while preserving any prior `exportedAt`.
+   * - If `videoId` already exists with `complete: true` and a non-empty `title`, skip (saved once per video).
+   * - If an existing legacy record lacks `title`, enrich it with the captured `title` and fields while
+   *   preserving any prior `exportedAt`.
    * @param {Object} entry
    * @returns {Promise<{ saved: boolean, reason: string }>}
    */
@@ -121,14 +122,16 @@
       return { saved: false, reason: 'invalid' }
     }
     const existing = await getVideo(entry.videoId)
-    if (existing && existing.complete && existing.title) {
+    const hasExistingTitle = Boolean(existing && typeof existing.title === 'string' && existing.title.trim() !== '')
+    if (existing && existing.complete && hasExistingTitle) {
       return { saved: false, reason: 'duplicate' }
     }
 
+    const cleanTitle = typeof entry.title === 'string' ? entry.title.trim() : ''
     const record = {
       videoId: entry.videoId,
-      title: entry.title || (existing && existing.title) || '',
-      url: entry.url || ('https://www.youtube.com/watch?v=' + entry.videoId),
+      title: cleanTitle || (hasExistingTitle ? existing.title.trim() : ''),
+      url: entry.url || (existing && existing.url) || ('https://www.youtube.com/watch?v=' + entry.videoId),
       published: entry.published || (existing && existing.published) || null,
       channel: entry.channel || (existing && existing.channel) || null,
       views: entry.views !== undefined && entry.views !== null && entry.views !== ''
@@ -137,7 +140,7 @@
       description: typeof entry.description === 'string'
         ? entry.description
         : ((existing && typeof existing.description === 'string') ? existing.description : null),
-      complete: true,
+      complete: Boolean(cleanTitle || hasExistingTitle),
       capturedAt: (existing && existing.capturedAt) || Date.now(),
       exportedAt: (existing && existing.exportedAt) || null
     }

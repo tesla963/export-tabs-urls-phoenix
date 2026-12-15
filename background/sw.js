@@ -22,9 +22,14 @@ async function refreshAndPublishStats () {
   let captured = 0
   let pending = 0
   let exported = 0
+  let legacyNoTitle = 0
 
   for (const row of rows) {
-    if (!row || !row.complete) continue
+    if (!row || !row.videoId) continue
+    if (!ExportUtils.isBlackboxReady(row)) {
+      legacyNoTitle += 1
+      continue
+    }
     captured += 1
     if (row.exportedAt) {
       exported += 1
@@ -37,6 +42,7 @@ async function refreshAndPublishStats () {
     captured: captured,
     pending: pending,
     exported: exported,
+    legacyNoTitle: legacyNoTitle,
     updatedAt: Date.now()
   }
 

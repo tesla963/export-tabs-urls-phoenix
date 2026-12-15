@@ -15,14 +15,14 @@
         <header class="page-header">
             <div>
                 <h1>Caja negra YouTube → Obsidian</h1>
-                <p class="subtitle">Captura automática silenciosa al abrir videos de YouTube. Procesa los pendientes a <code>Por-Ordenar/</code> sin duplicados.</p>
+                <p class="subtitle">Captura automática silenciosa al abrir videos de YouTube. Envía notas completas a Obsidian vía <code>obsidian://new</code> (portapapeles, sin límite de longitud; crea <code>Por-Ordenar/</code> automáticamente).</p>
             </div>
             <button type="button" id="btn-refresh" class="btn">↻ Actualizar</button>
         </header>
 
         <section class="stats-grid">
             <div class="stat-card">
-                <span class="stat-label">Pendientes de procesar</span>
+                <span class="stat-label">Listos para procesar</span>
                 <strong id="stat-pending" class="stat-value accent">0</strong>
             </div>
             <div class="stat-card">
@@ -30,23 +30,54 @@
                 <strong id="stat-exported" class="stat-value">0</strong>
             </div>
             <div class="stat-card">
+                <span class="stat-label">Sin título (legados)</span>
+                <strong id="stat-legacy" class="stat-value warn">0</strong>
+            </div>
+            <div class="stat-card">
                 <span class="stat-label">Total en caja negra</span>
                 <strong id="stat-total" class="stat-value">0</strong>
             </div>
         </section>
 
-        <section class="panel">
+        <section id="legacy-panel" class="panel panel-warn hidden">
             <div class="folder-row">
                 <div>
-                    <strong>Carpeta destino:</strong>
-                    <span id="folder-label" class="muted">Ninguna seleccionada (elige <code>Main_Info</code> o <code>Por-Ordenar</code>)</span>
+                    <strong id="legacy-banner-text">Hay registros heredados de v0.3 sin título.</strong>
+                    <span class="muted">No se exportan hasta tener título. Puedes completarlos desde tus pestañas abiertas (sin red) o reabriendo el video en YouTube.</span>
                 </div>
-                <button type="button" id="btn-pick-folder" class="btn">Elegir carpeta…</button>
+                <button type="button" id="btn-fill-legacy-titles" class="btn">Completar títulos desde pestañas abiertas</button>
+            </div>
+        </section>
+
+        <section class="panel">
+            <div class="config-row">
+                <label class="field">
+                    <span>Vault de Obsidian:</span>
+                    <input type="text" id="input-vault" value="Main_Info" />
+                </label>
+                <label class="field">
+                    <span>Carpeta destino:</span>
+                    <input type="text" id="input-folder" value="Por-Ordenar" />
+                </label>
             </div>
 
             <div class="actions-row">
-                <button type="button" id="btn-process-fs" class="btn btn-primary">Procesar pendientes a Por-Ordenar</button>
-                <button type="button" id="btn-process-zip" class="btn">Descargar .zip (Por-Ordenar)</button>
+                <button type="button" id="btn-send-one" class="btn btn-primary">Probar con 1 video → Obsidian</button>
+                <button type="button" id="btn-send-all" class="btn btn-primary">Enviar todos a Obsidian (1 a 1)</button>
+                <button type="button" id="btn-stop" class="btn btn-danger hidden">Detener</button>
+                <button type="button" id="btn-process-zip" class="btn">Respaldo: Descargar .zip</button>
+            </div>
+
+            <p class="hint">
+                Usa el mismo método que el Obsidian Web Clipper oficial (<code>obsidian://new?…&amp;clipboard=true&amp;silent=true</code>): copia cada nota completa al portapapeles y llama a Obsidian 1 a 1 con pausa (900 ms), sin abrir pestañas extra. La primera vez, marca «Permitir siempre abrir Obsidian» en el diálogo de Brave.
+            </p>
+
+            <div id="confirm-bar" class="confirm-bar hidden">
+                <span id="confirm-text"></span>
+                <div class="confirm-actions">
+                    <button type="button" id="btn-confirm-exported" class="btn btn-ok">Confirmar y marcar como exportados</button>
+                    <button type="button" id="btn-discard-confirm" class="btn">No marcar todavía</button>
+                </div>
             </div>
 
             <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
@@ -54,11 +85,17 @@
 
         <section class="panel">
             <div class="list-header">
-                <h2>Videos capturados</h2>
-                <label class="toggle-exported">
-                    <input type="checkbox" id="chk-show-exported" />
-                    <span>Mostrar ya exportados</span>
-                </label>
+                <h2>Videos en caja negra</h2>
+                <div class="list-filters">
+                    <label class="toggle-exported">
+                        <input type="checkbox" id="chk-show-exported" />
+                        <span>Mostrar ya exportados</span>
+                    </label>
+                    <label class="toggle-exported">
+                        <input type="checkbox" id="chk-show-legacy" />
+                        <span>Mostrar sin título (legados)</span>
+                    </label>
+                </div>
             </div>
 
             <div class="table-wrap">
@@ -75,7 +112,7 @@
                     </thead>
                     <tbody id="videos-tbody"></tbody>
                 </table>
-                <p id="empty-state" class="empty-state hidden">No hay videos pendientes en la caja negra. Abre videos de YouTube en Brave y se guardarán automáticamente aquí.</p>
+                <p id="empty-state" class="empty-state hidden">No hay videos listos pendientes en la caja negra. Abre videos de YouTube en Brave y se guardarán automáticamente aquí.</p>
             </div>
         </section>
     </div>
