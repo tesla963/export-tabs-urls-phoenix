@@ -19,21 +19,16 @@ var defaultPopupStates = {
 
 var YT_LEGACY_CACHE_KEY = 'ytPublishDateCache'
 var YT_BLOCKED_UNTIL_KEY = 'ytBlockedUntil'
+var YT_BATCH_STATE_KEY = 'ytBatchState'
 var THEME_KEY = 'theme'
 
-var MAX_CONCURRENT_YT_FETCHES = 2
-var YT_FETCH_DELAY_MS = 350
-var YT_SAVE_BATCH_SIZE = 5
 var YT_MAX_BATCH_PER_CLICK = 20
-var YT_COOLDOWN_MS = 45 * 60 * 1000 // 45 minutes
+var YT_STALE_BATCH_MS = 2 * 60 * 1000 // 2 minutes
 
 // Map of videoId -> { videoId, published, channel, views, description, complete }
 var ytMetadataCache = {}
-var ytInFlightIds = new Set()
-var ytFailedIds = new Set()
 var ytBlockedUntil = 0
-var ytFetchingActive = false
-var ytFetchGeneration = 0
+var ytBatchState = { active: false, completed: 0, total: 0, updatedAt: 0 }
 var pendingMissingVideoIds = []
 var lastFilteredItems = []
 var lastResolvedHeader = ''
@@ -54,12 +49,6 @@ chrome.runtime.getPlatformInfo(function (info) {
     const settingsBtn = document.querySelector('.popup-button-settings')
     if (settingsBtn) settingsBtn.style.display = 'none'
   }
-})
-
-// browser.windows is undefined on android
-chrome?.windows?.getLastFocused?.(function (currentWindow) {
-  if (ignoreRuntimeError()) return
-  if (currentWindow) currentWindowId = currentWindow.id
 })
 
 w.addEventListener('load', function () {
@@ -145,9 +134,42 @@ w.addEventListener('load', function () {
     downloadMarkdown()
   })
 
+  // Stay in sync with background service worker progress and circuit breaker
+  chrome.storage.onChanged.addListener(function (changes, areaName) {
+    if (areaName !== 'local') return
+    var needsRefresh = false
+    if (changes[YT_BLOCKED_UNTIL_KEY]) {
+      ytBlockedUntil = typeof changes[YT_BLOCKED_UNTIL_KEY].newValue === 'number'
+        ? changes[YT_BLOCKED_UNTIL_KEY].newValue
+        : 0
+      needsRefresh = true
+    }
+    if (changes[YT_BATCH_STATE_KEY]) {
+      ytBatchState = normalizeBatchState(changes[YT_BATCH_STATE_KEY].newValue)
+      needsRefresh = true
+    }
+    if (needsRefresh) {
+      reloadYtCacheAndUpdate()
+    }
+  })
+
   localization()
   loadInitialState()
 })
+
+function normalizeBatchState (raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { active: false, completed: 0, total: 0, updatedAt: 0 }
+  }
+  var updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0
+  var isStale = raw.active && updatedAt > 0 && (Date.now() - updatedAt > YT_STALE_BATCH_MS)
+  return {
+    active: Boolean(raw.active) && !isStale,
+    completed: typeof raw.completed === 'number' ? raw.completed : 0,
+    total: typeof raw.total === 'number' ? raw.total : 0,
+    updatedAt: updatedAt
+  }
+}
 
 function getEffectiveTheme (savedTheme) {
   if (savedTheme === 'light' || savedTheme === 'dark') return savedTheme
@@ -175,18 +197,53 @@ function toggleTheme () {
   chrome.storage.local.set({ [THEME_KEY]: next }, ignoreRuntimeError)
 }
 
+function resolveCurrentWindowId () {
+  return new Promise(function (resolve) {
+    if (!chrome || !chrome.windows || !chrome.windows.getLastFocused) {
+      resolve(undefined)
+      return
+    }
+    chrome.windows.getLastFocused(function (win) {
+      if (ignoreRuntimeError() || !win) {
+        resolve(undefined)
+        return
+      }
+      resolve(win.id)
+    })
+  })
+}
+
+function reloadYtCacheAndUpdate () {
+  var p = typeof YtCache !== 'undefined'
+    ? YtCache.loadAndMigrate(null)
+    : Promise.resolve(ytMetadataCache)
+  p.then(function (loaded) {
+    if (loaded) ytMetadataCache = loaded
+  }).catch(function () {
+    // Keep existing in-memory cache
+  }).then(function () {
+    updatePopup()
+  })
+}
+
 function loadInitialState () {
+  var winPromise = resolveCurrentWindowId()
+
   chrome.storage.local.get(
     {
       options: defaultOptions.options,
       states: defaultPopupStates.states,
       [THEME_KEY]: null,
       [YT_LEGACY_CACHE_KEY]: null,
-      [YT_BLOCKED_UNTIL_KEY]: 0
+      [YT_BLOCKED_UNTIL_KEY]: 0,
+      [YT_BATCH_STATE_KEY]: null
     },
     function (items) {
       if (ignoreRuntimeError() || !items) {
-        updatePopup()
+        winPromise.then(function (wid) {
+          currentWindowId = wid
+          updatePopup()
+        })
         return
       }
       var opts = Object.assign({}, defaultOptions.options, items.options || {})
@@ -203,6 +260,7 @@ function loadInitialState () {
       popupYouTubeOnly.checked = Boolean(states.youtubeOnly)
 
       ytBlockedUntil = typeof items[YT_BLOCKED_UNTIL_KEY] === 'number' ? items[YT_BLOCKED_UNTIL_KEY] : 0
+      ytBatchState = normalizeBatchState(items[YT_BATCH_STATE_KEY])
 
       applyTheme(items[THEME_KEY])
 
@@ -210,9 +268,10 @@ function loadInitialState () {
         ? YtCache.loadAndMigrate(items[YT_LEGACY_CACHE_KEY])
         : Promise.resolve({})
 
-      cachePromise
-        .then(function (loaded) {
-          ytMetadataCache = loaded || {}
+      Promise.all([winPromise, cachePromise])
+        .then(function (results) {
+          currentWindowId = results[0]
+          ytMetadataCache = results[1] || {}
         })
         .catch(function () {
           ytMetadataCache = {}
@@ -232,17 +291,15 @@ function getBlockedRemainingMinutes () {
   return Math.max(1, Math.ceil((ytBlockedUntil - Date.now()) / 60000))
 }
 
-function tripYouTubeCircuitBreaker () {
-  ytBlockedUntil = Date.now() + YT_COOLDOWN_MS
-  chrome.storage.local.set({ [YT_BLOCKED_UNTIL_KEY]: ytBlockedUntil }, ignoreRuntimeError)
-}
-
 function renderYtBar () {
   if (!popupYtBar || !popupYtStatus || !popupYtFetchBtn) return
 
   if (!popupYouTubeOnly || !popupYouTubeOnly.checked) {
     popupYtBar.classList.add('hidden')
     popupYtBar.classList.remove('yt-bar-blocked')
+    popupYtStatus.textContent = ''
+    popupYtFetchBtn.classList.add('hidden')
+    popupYtFetchBtn.textContent = ''
     return
   }
 
@@ -252,15 +309,18 @@ function renderYtBar () {
     popupYtBar.classList.add('yt-bar-blocked')
     popupYtStatus.textContent = 'YouTube pidió verificación anti-bot; se detuvo la consulta (pausa ~' + mins + ' min).'
     popupYtFetchBtn.classList.add('hidden')
+    popupYtFetchBtn.textContent = ''
     popupYtFetchBtn.disabled = true
     return
   }
 
   popupYtBar.classList.remove('yt-bar-blocked')
 
-  if (ytFetchingActive) {
+  if (ytBatchState.active) {
     popupYtBar.classList.remove('hidden')
+    popupYtStatus.textContent = 'Obteniendo metadata de YouTube… (' + ytBatchState.completed + '/' + ytBatchState.total + ')'
     popupYtFetchBtn.classList.add('hidden')
+    popupYtFetchBtn.textContent = ''
     popupYtFetchBtn.disabled = true
     return
   }
@@ -279,7 +339,9 @@ function renderYtBar () {
   }
 
   popupYtBar.classList.add('hidden')
+  popupYtStatus.textContent = ''
   popupYtFetchBtn.classList.add('hidden')
+  popupYtFetchBtn.textContent = ''
 }
 
 function buildFilterMatcher (needle) {
@@ -393,17 +455,11 @@ function updatePopup () {
           } else {
             // Preserve migrated publish date from v0.2.17 without auto-fetching
             published = (cached && cached.published) || ''
-            if (ytInFlightIds.has(videoId)) {
-              displayPublished = published || '…'
-              displayChannel = '…'
-              displayViews = '…'
-            } else {
-              displayPublished = published || 'desconocida'
-              displayChannel = 'pendiente'
-              displayViews = 'pendiente'
-              if (!ytFailedIds.has(videoId) && missingVideoIds.indexOf(videoId) === -1) {
-                missingVideoIds.push(videoId)
-              }
+            displayPublished = published || 'desconocida'
+            displayChannel = 'pendiente'
+            displayViews = 'pendiente'
+            if (missingVideoIds.indexOf(videoId) === -1) {
+              missingVideoIds.push(videoId)
             }
           }
         }
@@ -462,55 +518,8 @@ function updatePopup () {
   })
 }
 
-function sleep (ms) {
-  return new Promise(function (resolve) { setTimeout(resolve, ms) })
-}
-
-/**
- * Fetch a single YouTube watch page with redirect: 'manual' so Chromium NEVER follows
- * a 302 redirect to google.com/sorry (which would log CORS errors in brave://extensions).
- * Returns { status: 'ok', meta } | { status: 'blocked' } | { status: 'empty' }.
- */
-async function fetchSingleYouTubeMetadata (videoId) {
-  var watchUrl = 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId)
-  var response
-  try {
-    response = await fetch(watchUrl, { credentials: 'omit', redirect: 'manual' })
-  } catch (_) {
-    return { status: 'empty' }
-  }
-
-  // Redirect to google.com/sorry or rate-limit/block HTTP statuses
-  if (
-    response.type === 'opaqueredirect' ||
-    response.status === 429 ||
-    response.status === 403 ||
-    (response.status >= 300 && response.status < 400)
-  ) {
-    return { status: 'blocked' }
-  }
-
-  if (!response.ok) {
-    return { status: 'empty' }
-  }
-
-  var html = ''
-  try {
-    html = await response.text()
-  } catch (_) {
-    return { status: 'empty' }
-  }
-
-  if (html.indexOf('/sorry/index') !== -1 && html.indexOf('ytInitialPlayerResponse') === -1) {
-    return { status: 'blocked' }
-  }
-
-  var meta = ExportUtils.extractYouTubeMetadataFromHtml(html)
-  return { status: 'ok', meta: meta }
-}
-
 function startManualYouTubeBatch () {
-  if (ytFetchingActive || isYouTubeBlocked()) {
+  if (ytBatchState.active || isYouTubeBlocked()) {
     renderYtBar()
     return
   }
@@ -519,119 +528,19 @@ function startManualYouTubeBatch () {
     renderYtBar()
     return
   }
-  fetchMissingYouTubeMetadata(batch)
-}
 
-function fetchMissingYouTubeMetadata (videoIds) {
-  var queue = videoIds.filter(function (id) {
-    return !ytInFlightIds.has(id) && !(ytMetadataCache[id] && ytMetadataCache[id].complete)
-  })
-  if (queue.length === 0 || isYouTubeBlocked()) {
-    renderYtBar()
-    return
-  }
-
-  ytFetchingActive = true
-  queue.forEach(function (id) { ytInFlightIds.add(id) })
-
-  var total = queue.length
-  var completed = 0
-  var generation = ++ytFetchGeneration
-  var circuitTripped = false
-
-  if (popupYtStatus) {
-    popupYtStatus.textContent = 'Obteniendo metadata de YouTube… (0/' + total + ')'
-  }
+  ytBatchState = { active: true, completed: 0, total: batch.length, updatedAt: Date.now() }
   renderYtBar()
 
-  var cursor = 0
-  var pendingSaveBatch = {}
-  var pendingSaveCount = 0
-
-  async function flushSaveBatch () {
-    if (pendingSaveCount === 0 || typeof YtCache === 'undefined') return
-    var toSave = pendingSaveBatch
-    pendingSaveBatch = {}
-    pendingSaveCount = 0
-    try {
-      await YtCache.putMany(toSave)
-    } catch (_) {
-      // Non-fatal storage error
-    }
-  }
-
-  async function worker () {
-    while (cursor < queue.length && !circuitTripped) {
-      var id = queue[cursor++]
-      try {
-        var res = await fetchSingleYouTubeMetadata(id)
-        if (res.status === 'blocked') {
-          circuitTripped = true
-          tripYouTubeCircuitBreaker()
-          break
-        }
-        if (res.status === 'ok' && res.meta) {
-          var meta = res.meta
-          var prev = ytMetadataCache[id] || {}
-          var hasAny = Boolean(meta.published || meta.channel || meta.views || meta.description)
-          if (hasAny) {
-            var entry = {
-              videoId: id,
-              published: meta.published || prev.published || null,
-              channel: meta.channel || null,
-              views: meta.views || null,
-              description: typeof meta.description === 'string' ? meta.description : null,
-              complete: true
-            }
-            ytMetadataCache[id] = entry
-            pendingSaveBatch[id] = entry
-            pendingSaveCount += 1
-            ytFailedIds.delete(id)
-            if (pendingSaveCount >= YT_SAVE_BATCH_SIZE) {
-              await flushSaveBatch()
-            }
-          } else {
-            ytFailedIds.add(id)
-          }
-        } else {
-          ytFailedIds.add(id)
-        }
-      } catch (_) {
-        ytFailedIds.add(id)
-      } finally {
-        ytInFlightIds.delete(id)
-        completed += 1
-        if (!circuitTripped && generation === ytFetchGeneration && popupYouTubeOnly.checked && popupYtStatus) {
-          popupYtStatus.textContent = 'Obteniendo metadata de YouTube… (' + completed + '/' + total + ')'
-        }
-      }
-      if (!circuitTripped && cursor < queue.length) {
-        await sleep(YT_FETCH_DELAY_MS)
+  chrome.runtime.sendMessage(
+    { type: 'YT_START_BATCH', videoIds: batch },
+    function () {
+      if (ignoreRuntimeError()) {
+        ytBatchState = { active: false, completed: 0, total: 0, updatedAt: 0 }
+        renderYtBar()
       }
     }
-  }
-
-  var workerCount = Math.min(MAX_CONCURRENT_YT_FETCHES, queue.length)
-  var workers = []
-  for (var i = 0; i < workerCount; i++) {
-    workers.push(worker())
-  }
-
-  Promise.all(workers)
-    .then(function () {
-      // Release any unvisited IDs if circuit breaker tripped mid-queue
-      queue.forEach(function (id) { ytInFlightIds.delete(id) })
-      return flushSaveBatch()
-    })
-    .catch(function () {
-      queue.forEach(function (id) { ytInFlightIds.delete(id) })
-    })
-    .then(function () {
-      ytFetchingActive = false
-      if (generation === ytFetchGeneration) {
-        updatePopup()
-      }
-    })
+  )
 }
 
 function openUrlsInTabs () {

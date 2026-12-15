@@ -81,8 +81,9 @@
           const record = Object.assign({ videoId: videoId }, entriesMap[videoId])
           store.put(record)
         }
-        tx.oncomplete = function () { resolve() }
-        tx.onerror = function () { resolve() }
+        tx.oncomplete = function () { resolve(true) }
+        tx.onerror = function () { resolve(false) }
+        tx.onabort = function () { resolve(false) }
       } catch (_) {
         resolve()
       }
