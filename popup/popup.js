@@ -17,11 +17,14 @@ var defaultPopupStates = {
   }
 }
 
-var YT_CACHE_KEY = 'ytPublishDateCache'
+var YT_LEGACY_CACHE_KEY = 'ytPublishDateCache'
 var THEME_KEY = 'theme'
-var MAX_CONCURRENT_YT_FETCHES = 3
+var MAX_CONCURRENT_YT_FETCHES = 2
+var YT_FETCH_DELAY_MS = 200
+var YT_SAVE_BATCH_SIZE = 5
 
-var ytPublishDateCache = {}
+// Map of videoId -> { videoId, published, channel, views, description, complete }
+var ytMetadataCache = {}
 var ytInFlightIds = new Set()
 var ytFailedIds = new Set()
 var ytFetchGeneration = 0
@@ -158,9 +161,9 @@ function loadInitialState () {
       options: defaultOptions.options,
       states: defaultPopupStates.states,
       [THEME_KEY]: null,
-      [YT_CACHE_KEY]: {}
+      [YT_LEGACY_CACHE_KEY]: null
     },
-    function (items) {
+    async function (items) {
       var opts = Object.assign({}, defaultOptions.options, items.options || {})
       optionsIgnoreNonHTTP = opts.ignoreNonHTTP
       optionsIgnorePinned = opts.ignorePinned
@@ -174,11 +177,14 @@ function loadInitialState () {
       popupFormat.checked = Boolean(states.format)
       popupYouTubeOnly.checked = Boolean(states.youtubeOnly)
 
-      ytPublishDateCache = items[YT_CACHE_KEY] && typeof items[YT_CACHE_KEY] === 'object'
-        ? items[YT_CACHE_KEY]
-        : {}
-
       applyTheme(items[THEME_KEY])
+
+      if (typeof YtCache !== 'undefined') {
+        ytMetadataCache = await YtCache.loadAndMigrate(items[YT_LEGACY_CACHE_KEY])
+      } else {
+        ytMetadataCache = {}
+      }
+
       updatePopup()
     }
   )
@@ -207,6 +213,15 @@ function buildFilterMatcher (needle) {
       })
     }
   }
+}
+
+function formatViewsPreview (views) {
+  if (!views) return ''
+  var num = Number(views)
+  if (!Number.isNaN(num) && Number.isFinite(num)) {
+    return num.toLocaleString('en-US') + ' views'
+  }
+  return String(views)
 }
 
 function updatePopup () {
@@ -263,20 +278,40 @@ function updatePopup () {
       if (!matcher || matcher([tabTitle, tabURL])) {
         nbFilterMatch += 1
 
-        var published = null
+        var meta = null
+        var published = ''
+        var channel = ''
+        var views = ''
+        var description = ''
         var displayPublished = ''
+        var displayChannel = ''
+        var displayViews = ''
+
         if (isYouTubeMode) {
-          if (Object.prototype.hasOwnProperty.call(ytPublishDateCache, videoId)) {
-            published = ytPublishDateCache[videoId]
-            displayPublished = published
-          } else if (ytFailedIds.has(videoId)) {
-            published = ''
-            displayPublished = 'desconocida'
+          var cached = ytMetadataCache[videoId]
+          if (cached && cached.complete) {
+            meta = cached
+            published = meta.published || ''
+            channel = meta.channel || ''
+            views = meta.views || ''
+            description = typeof meta.description === 'string' ? meta.description : ''
+            displayPublished = published || 'desconocida'
+            displayChannel = channel || 'desconocida'
+            displayViews = views ? formatViewsPreview(views) : 'desconocida'
           } else {
-            published = ''
-            displayPublished = '…'
-            if (!ytInFlightIds.has(videoId) && missingVideoIds.indexOf(videoId) === -1) {
-              missingVideoIds.push(videoId)
+            // May have a migrated publish date from v0.2.17 while full metadata is still pending
+            published = (cached && cached.published) || ''
+            if (ytFailedIds.has(videoId)) {
+              displayPublished = published || 'desconocida'
+              displayChannel = 'desconocida'
+              displayViews = 'desconocida'
+            } else {
+              displayPublished = published || '…'
+              displayChannel = '…'
+              displayViews = '…'
+              if (!ytInFlightIds.has(videoId) && missingVideoIds.indexOf(videoId) === -1) {
+                missingVideoIds.push(videoId)
+              }
             }
           }
         }
@@ -286,7 +321,10 @@ function updatePopup () {
           url: tabURL,
           windowId: tabWindowId,
           videoId: videoId,
-          published: published || ''
+          published: published,
+          channel: channel,
+          views: views,
+          description: description
         })
 
         var formattedTitle = tabTitle
@@ -295,13 +333,16 @@ function updatePopup () {
         }
 
         if (isYouTubeMode && !(optionsFormatCustom && popupFormat.checked)) {
-          list += '[' + displayPublished + '] ' + tabTitle + '\r\n' + tabURL + '\r\n\r\n'
+          list += '[' + displayPublished + '] ' + tabTitle + ' | ' + displayChannel + ' | ' + displayViews + '\r\n' + tabURL + '\r\n\r\n'
         } else {
           list += format
             .replace(/{title}/g, formattedTitle)
             .replace(/{url}/g, tabURL)
             .replace(/{window-id}/g, tabWindowId)
             .replace(/{published}/g, displayPublished)
+            .replace(/{channel}/g, displayChannel)
+            .replace(/{views}/g, displayViews)
+            .replace(/{description}/g, description)
         }
       }
     }
@@ -326,7 +367,7 @@ function updatePopup () {
     setSeparatorStyle()
 
     if (isYouTubeMode && missingVideoIds.length > 0) {
-      fetchMissingYouTubeDates(missingVideoIds)
+      fetchMissingYouTubeMetadata(missingVideoIds)
     } else if (!isYouTubeMode || ytInFlightIds.size === 0) {
       hideYtStatus()
     }
@@ -345,19 +386,23 @@ function hideYtStatus () {
   popupYtStatus.classList.add('hidden')
 }
 
-async function fetchSingleYouTubePublishDate (videoId) {
+function sleep (ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms) })
+}
+
+async function fetchSingleYouTubeMetadata (videoId) {
   var watchUrl = 'https://www.youtube.com/watch?v=' + encodeURIComponent(videoId)
   var response = await fetch(watchUrl, { credentials: 'omit' })
   if (!response.ok) {
     throw new Error('HTTP ' + response.status)
   }
   var html = await response.text()
-  return ExportUtils.extractPublishDateFromYouTubeHtml(html)
+  return ExportUtils.extractYouTubeMetadataFromHtml(html)
 }
 
-function fetchMissingYouTubeDates (videoIds) {
+function fetchMissingYouTubeMetadata (videoIds) {
   var queue = videoIds.filter(function (id) {
-    return !ytInFlightIds.has(id) && !Object.prototype.hasOwnProperty.call(ytPublishDateCache, id)
+    return !ytInFlightIds.has(id) && !(ytMetadataCache[id] && ytMetadataCache[id].complete)
   })
   if (queue.length === 0) return
 
@@ -366,20 +411,43 @@ function fetchMissingYouTubeDates (videoIds) {
   var total = queue.length
   var completed = 0
   var generation = ++ytFetchGeneration
-  showYtStatus('Obteniendo fechas de YouTube… (0/' + total + ')')
+  showYtStatus('Obteniendo metadata de YouTube… (0/' + total + ')')
 
   var cursor = 0
-  var newCacheEntries = {}
+  var pendingSaveBatch = {}
+  var pendingSaveCount = 0
+
+  async function flushSaveBatch () {
+    if (pendingSaveCount === 0 || typeof YtCache === 'undefined') return
+    var toSave = pendingSaveBatch
+    pendingSaveBatch = {}
+    pendingSaveCount = 0
+    await YtCache.putMany(toSave)
+  }
 
   async function worker () {
     while (cursor < queue.length) {
       var id = queue[cursor++]
       try {
-        var pubDate = await fetchSingleYouTubePublishDate(id)
-        if (pubDate) {
-          ytPublishDateCache[id] = pubDate
-          newCacheEntries[id] = pubDate
+        var meta = await fetchSingleYouTubeMetadata(id)
+        var prev = ytMetadataCache[id] || {}
+        var hasAny = Boolean(meta.published || meta.channel || meta.views || meta.description)
+        if (hasAny) {
+          var entry = {
+            videoId: id,
+            published: meta.published || prev.published || null,
+            channel: meta.channel || null,
+            views: meta.views || null,
+            description: typeof meta.description === 'string' ? meta.description : null,
+            complete: true
+          }
+          ytMetadataCache[id] = entry
+          pendingSaveBatch[id] = entry
+          pendingSaveCount += 1
           ytFailedIds.delete(id)
+          if (pendingSaveCount >= YT_SAVE_BATCH_SIZE) {
+            await flushSaveBatch()
+          }
         } else {
           ytFailedIds.add(id)
         }
@@ -389,8 +457,11 @@ function fetchMissingYouTubeDates (videoIds) {
         ytInFlightIds.delete(id)
         completed += 1
         if (generation === ytFetchGeneration && popupYouTubeOnly.checked) {
-          showYtStatus('Obteniendo fechas de YouTube… (' + completed + '/' + total + ')')
+          showYtStatus('Obteniendo metadata de YouTube… (' + completed + '/' + total + ')')
         }
+      }
+      if (cursor < queue.length) {
+        await sleep(YT_FETCH_DELAY_MS)
       }
     }
   }
@@ -401,10 +472,8 @@ function fetchMissingYouTubeDates (videoIds) {
     workers.push(worker())
   }
 
-  Promise.all(workers).then(function () {
-    if (Object.keys(newCacheEntries).length > 0) {
-      chrome.storage.local.set({ [YT_CACHE_KEY]: ytPublishDateCache })
-    }
+  Promise.all(workers).then(async function () {
+    await flushSaveBatch()
     if (generation === ytFetchGeneration) {
       hideYtStatus()
       if (popupYouTubeOnly.checked) {

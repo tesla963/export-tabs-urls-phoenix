@@ -1,12 +1,13 @@
 /**
- * Pure helper utilities for Export Tabs URLs Phoenix:
+ * Pure helper utilities for Export Tabs URLs Phoenix (v0.3.0):
  * - HTML / CSV (RFC 4180) / Markdown escaping
- * - YouTube video URL detection and publish-date extraction
+ * - YouTube video URL detection and full metadata extraction
+ *   (published date, channel/author, view count, full untruncated description)
+ * - Cache entry migration (v0.2.17 string date -> v0.3.0 metadata object)
  * - Export format generators (CSV, JSON, Markdown, Netscape HTML)
  * - ISO-like local timestamp for default filenames
  *
- * Works in browser extension pages (globals on window/globalThis) and in Node.js (module.exports)
- * so formatters can be tested directly with `node`.
+ * Works in browser extension pages (globalThis.ExportUtils) and in Node/JSC CLI.
  */
 (function (root) {
   'use strict'
@@ -30,7 +31,7 @@
   /**
    * Escape a single CSV field per RFC 4180.
    * Wraps in double quotes if the value contains a comma, double quote, CR, or LF,
-   * doubling internal double quotes.
+   * doubling internal double quotes. Preserves multiline descriptions safely.
    * @param {*} value
    * @returns {string}
    */
@@ -102,6 +103,56 @@
   }
 
   /**
+   * Extract and JSON.parse a balanced `{...}` object immediately following a marker regex
+   * in an HTML script tag (e.g. `ytInitialPlayerResponse = {...}` or `ytInitialData = {...}`).
+   * Handles strings, escaped quotes, and nested braces accurately.
+   * @param {string} html
+   * @param {RegExp} markerRegex
+   * @returns {Object|null}
+   */
+  function extractJsonObjectAfterMarker (html, markerRegex) {
+    if (!html || typeof html !== 'string') return null
+    const match = markerRegex.exec(html)
+    if (!match) return null
+
+    const start = html.indexOf('{', match.index + match[0].length - 1)
+    if (start === -1) return null
+
+    let depth = 0
+    let inString = false
+    let escaped = false
+
+    for (let i = start; i < html.length; i++) {
+      const ch = html[i]
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+      } else {
+        if (ch === '"') {
+          inString = true
+        } else if (ch === '{') {
+          depth += 1
+        } else if (ch === '}') {
+          depth -= 1
+          if (depth === 0) {
+            try {
+              return JSON.parse(html.slice(start, i + 1))
+            } catch (_) {
+              return null
+            }
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  /**
    * Extract the YYYY-MM-DD publication date from a YouTube watch page HTML response.
    * Checks ytInitialPlayerResponse microformat fields first, then meta/JSON-LD fallbacks.
    * @param {string} html
@@ -126,22 +177,192 @@
   }
 
   /**
+   * Normalize a date string to YYYY-MM-DD if possible.
+   * @param {*} raw
+   * @returns {string|null}
+   */
+  function normalizeDateString (raw) {
+    if (!raw || typeof raw !== 'string') return null
+    const m = raw.match(/(\d{4}-\d{2}-\d{2})/)
+    return m ? m[1] : null
+  }
+
+  /**
+   * Extract fallback metadata from ytInitialData when ytInitialPlayerResponse
+   * is missing any of channel, views, or full description.
+   * @param {Object|null} initialData
+   * @returns {{ channel: string|null, views: string|null, description: string|null }}
+   */
+  function extractFromInitialData (initialData) {
+    const out = { channel: null, views: null, description: null }
+    if (!initialData || typeof initialData !== 'object') return out
+
+    try {
+      const contents =
+        initialData.contents &&
+        initialData.contents.twoColumnWatchNextResults &&
+        initialData.contents.twoColumnWatchNextResults.results &&
+        initialData.contents.twoColumnWatchNextResults.results.results &&
+        initialData.contents.twoColumnWatchNextResults.results.results.contents
+
+      if (!Array.isArray(contents)) return out
+
+      for (const item of contents) {
+        const primary = item && item.videoPrimaryInfoRenderer
+        if (primary && !out.views) {
+          const vc = primary.viewCount && primary.viewCount.videoViewCountRenderer
+          const rawViews =
+            (vc && vc.viewCount && vc.viewCount.simpleText) ||
+            (vc && vc.originalViewCount) ||
+            null
+          if (rawViews) {
+            const digits = String(rawViews).replace(/[^\d]/g, '')
+            out.views = digits || String(rawViews).trim()
+          }
+        }
+
+        const secondary = item && item.videoSecondaryInfoRenderer
+        if (secondary) {
+          if (!out.channel) {
+            const runs =
+              secondary.owner &&
+              secondary.owner.videoOwnerRenderer &&
+              secondary.owner.videoOwnerRenderer.title &&
+              secondary.owner.videoOwnerRenderer.title.runs
+            if (Array.isArray(runs) && runs[0] && runs[0].text) {
+              out.channel = runs[0].text
+            }
+          }
+          if (out.description === null) {
+            if (secondary.attributedDescription && typeof secondary.attributedDescription.content === 'string') {
+              out.description = secondary.attributedDescription.content
+            } else if (secondary.description && Array.isArray(secondary.description.runs)) {
+              out.description = secondary.description.runs.map(function (r) { return r.text || '' }).join('')
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore unexpected ytInitialData shapes
+    }
+
+    return out
+  }
+
+  /**
+   * Extract full YouTube video metadata from a watch page HTML response:
+   * - published (YYYY-MM-DD)
+   * - channel (author / channel name)
+   * - views (numeric string, e.g. "10368")
+   * - description (full untruncated description from videoDetails.shortDescription)
+   *
+   * Primary source: ytInitialPlayerResponse.videoDetails + microformat.playerMicroformatRenderer.
+   * Fallbacks: ytInitialData + HTML meta/link tags.
+   *
+   * @param {string} html
+   * @returns {{ published: string|null, channel: string|null, views: string|null, description: string|null }}
+   */
+  function extractYouTubeMetadataFromHtml (html) {
+    const result = {
+      published: null,
+      channel: null,
+      views: null,
+      description: null
+    }
+    if (!html || typeof html !== 'string') return result
+
+    const player = extractJsonObjectAfterMarker(html, /ytInitialPlayerResponse\s*=\s*\{/)
+    if (player && typeof player === 'object') {
+      const vd = player.videoDetails || {}
+      const mf = (player.microformat && player.microformat.playerMicroformatRenderer) || {}
+
+      result.published = normalizeDateString(mf.publishDate) || normalizeDateString(mf.uploadDate)
+      result.channel = vd.author || mf.ownerChannelName || null
+
+      const rawViews = vd.viewCount !== undefined && vd.viewCount !== null
+        ? String(vd.viewCount)
+        : (mf.viewCount !== undefined && mf.viewCount !== null ? String(mf.viewCount) : null)
+      result.views = rawViews && rawViews.trim() !== '' ? rawViews.trim() : null
+
+      if (typeof vd.shortDescription === 'string') {
+        result.description = vd.shortDescription
+      } else if (mf.description && typeof mf.description.simpleText === 'string') {
+        result.description = mf.description.simpleText
+      }
+    }
+
+    // Fallback to ytInitialData if any field is still missing
+    if (!result.channel || !result.views || result.description === null) {
+      const initialData = extractJsonObjectAfterMarker(html, /ytInitialData\s*=\s*\{/)
+      const fb = extractFromInitialData(initialData)
+      if (!result.channel && fb.channel) result.channel = fb.channel
+      if (!result.views && fb.views) result.views = fb.views
+      if (result.description === null && fb.description !== null) result.description = fb.description
+    }
+
+    // Regex / meta fallbacks
+    if (!result.published) {
+      result.published = extractPublishDateFromYouTubeHtml(html)
+    }
+    if (!result.channel) {
+      const chMatch = html.match(/<link[^>]+itemprop=["']name["'][^>]+content=["']([^"']+)["']/i)
+      if (chMatch && chMatch[1]) result.channel = chMatch[1]
+    }
+
+    return result
+  }
+
+  /**
+   * Migrate a legacy v0.2.17 cache entry (string date) or normalize a v0.3.0 entry object.
+   * Migrated legacy entries have `complete: false` so channel/views/description are enriched once.
+   * @param {string|Object|null|undefined} entry
+   * @returns {{ published: string|null, channel: string|null, views: string|null, description: string|null, complete: boolean }|null}
+   */
+  function normalizeYouTubeCacheEntry (entry) {
+    if (typeof entry === 'string') {
+      return {
+        published: normalizeDateString(entry) || entry,
+        channel: null,
+        views: null,
+        description: null,
+        complete: false
+      }
+    }
+    if (entry && typeof entry === 'object') {
+      const hasRichFields = Boolean(entry.complete) ||
+        ('channel' in entry && 'views' in entry && 'description' in entry &&
+          (entry.channel !== null || entry.views !== null || entry.description !== null))
+      return {
+        published: entry.published || null,
+        channel: entry.channel || null,
+        views: entry.views !== undefined && entry.views !== null && entry.views !== '' ? String(entry.views) : null,
+        description: typeof entry.description === 'string' ? entry.description : null,
+        complete: hasRichFields
+      }
+    }
+    return null
+  }
+
+  /**
    * Format items as RFC 4180 CSV.
    * - Normal mode: title,url
-   * - YouTube mode: published,title,url (empty string if publish date unavailable)
-   * @param {Array<{title: string, url: string, published?: string|null}>} items
+   * - YouTube mode: published,channel,views,title,url,description
+   * @param {Array<Object>} items
    * @param {boolean} isYouTubeMode
    * @returns {string}
    */
   function formatCsv (items, isYouTubeMode) {
     const rows = []
     if (isYouTubeMode) {
-      rows.push('published,title,url')
+      rows.push('published,channel,views,title,url,description')
       for (const item of items) {
         rows.push([
           escapeCsvField(item.published || ''),
+          escapeCsvField(item.channel || ''),
+          escapeCsvField(item.views || ''),
           escapeCsvField(item.title || ''),
-          escapeCsvField(item.url || '')
+          escapeCsvField(item.url || ''),
+          escapeCsvField(item.description || '')
         ].join(','))
       }
     } else {
@@ -157,60 +378,85 @@
   }
 
   /**
-   * Format items as JSON array of { title, url, published }.
-   * Consistent schema in both modes:
-   * - YouTube mode: `published` is "YYYY-MM-DD" or null if unavailable.
-   * - Normal mode: `published` is null.
-   * @param {Array<{title: string, url: string, published?: string|null}>} items
+   * Format items as JSON array.
+   * - YouTube mode: { title, url, published, channel, views, description } (null when unavailable)
+   * - Normal mode: { title, url, published: null }
+   * @param {Array<Object>} items
    * @param {boolean} isYouTubeMode
    * @returns {string}
    */
   function formatJson (items, isYouTubeMode) {
     const payload = items.map(function (item) {
+      if (isYouTubeMode) {
+        return {
+          title: item.title || '',
+          url: item.url || '',
+          published: item.published || null,
+          channel: item.channel || null,
+          views: item.views || null,
+          description: typeof item.description === 'string' && item.description !== '' ? item.description : null
+        }
+      }
       return {
         title: item.title || '',
         url: item.url || '',
-        published: isYouTubeMode ? (item.published || null) : null
+        published: null
       }
     })
     return JSON.stringify(payload, null, 2) + '\n'
   }
 
   /**
-   * Format items as a Markdown table.
-   * - YouTube mode: | Published | Title | Link |
-   * - Normal mode: | Title | Link |
-   * @param {Array<{title: string, url: string, published?: string|null}>} items
+   * Format items as Markdown.
+   * - Normal mode: | Title | Link | table
+   * - YouTube mode: structured sections preserving full multiline descriptions
+   * @param {Array<Object>} items
    * @param {boolean} isYouTubeMode
    * @returns {string}
    */
   function formatMarkdown (items, isYouTubeMode) {
     const lines = []
     if (isYouTubeMode) {
-      lines.push('| Published | Title | Link |')
-      lines.push('| --- | --- | --- |')
-      for (const item of items) {
-        const pub = escapeMarkdownCell(item.published || '')
-        const title = escapeMarkdownCell(item.title || '')
-        const url = escapeMarkdownCell(item.url || '')
-        lines.push(`| ${pub} | ${title} | <${url}> |`)
-      }
-    } else {
-      lines.push('| Title | Link |')
-      lines.push('| --- | --- |')
-      for (const item of items) {
-        const title = escapeMarkdownCell(item.title || '')
-        const url = escapeMarkdownCell(item.url || '')
-        lines.push(`| ${title} | <${url}> |`)
-      }
+      items.forEach(function (item, idx) {
+        const title = String(item.title || '').replace(/\r?\n/g, ' ').trim()
+        const pub = item.published || 'desconocida'
+        const channel = item.channel || 'desconocida'
+        const views = item.views || 'desconocida'
+        const url = item.url || ''
+        const desc = typeof item.description === 'string' && item.description.trim() !== ''
+          ? item.description.trim()
+          : '(sin descripción)'
+
+        lines.push(`## ${idx + 1}. ${title}`)
+        lines.push(`- **Publicado:** ${pub}`)
+        lines.push(`- **Canal:** ${channel}`)
+        lines.push(`- **Vistas:** ${views}`)
+        lines.push(`- **Enlace:** <${url}>`)
+        lines.push('')
+        lines.push('### Descripción')
+        lines.push('')
+        lines.push(desc)
+        lines.push('')
+        lines.push('---')
+        lines.push('')
+      })
+      return lines.join('\n')
+    }
+
+    lines.push('| Title | Link |')
+    lines.push('| --- | --- |')
+    for (const item of items) {
+      const title = escapeMarkdownCell(item.title || '')
+      const url = escapeMarkdownCell(item.url || '')
+      lines.push(`| ${title} | <${url}> |`)
     }
     return lines.join('\n') + '\n'
   }
 
   /**
    * Format items as Netscape Bookmark HTML with full HTML escaping.
-   * In YouTube mode, includes publish date in data-published attribute and anchor text prefix.
-   * @param {Array<{title: string, url: string, published?: string|null}>} items
+   * In YouTube mode, includes published, channel, views, and full description (via <DD>).
+   * @param {Array<Object>} items
    * @param {{ headerText?: string, isYouTubeMode?: boolean }} [opts]
    * @returns {string}
    */
@@ -238,8 +484,25 @@
       const safeTitle = escapeHtml(item.title || '')
       if (isYouTubeMode) {
         const safePub = escapeHtml(item.published || '')
-        const prefix = safePub ? '[' + safePub + '] ' : ''
-        file += indent(idt) + '<DT><A HREF="' + safeUrl + '" data-published="' + safePub + '">' + prefix + safeTitle + '</A>\n'
+        const safeChannel = escapeHtml(item.channel || '')
+        const safeViews = escapeHtml(item.views || '')
+        const safeDesc = escapeHtml(item.description || '')
+        const parts = []
+        if (safePub) parts.push('[' + safePub + ']')
+        parts.push(safeTitle)
+        if (safeChannel) parts.push('— ' + safeChannel)
+        if (safeViews) parts.push('(' + safeViews + ' views)')
+
+        file += indent(idt)
+          + '<DT><A HREF="' + safeUrl + '"'
+          + ' data-published="' + safePub + '"'
+          + ' data-channel="' + safeChannel + '"'
+          + ' data-views="' + safeViews + '">'
+          + parts.join(' ')
+          + '</A>\n'
+        if (safeDesc) {
+          file += indent(idt) + '<DD>' + safeDesc + '\n'
+        }
       } else {
         file += indent(idt) + '<DT><A HREF="' + safeUrl + '">' + safeTitle + '</A>\n'
       }
@@ -255,7 +518,6 @@
 
   /**
    * Return local timestamp in ISO-like compact format: YYYYMMDDTHHMMSS.
-   * Fixes the upstream 0-based getMonth() bug by adding 1.
    * @param {Date} [dateObj]
    * @returns {string}
    */
@@ -275,7 +537,10 @@
     escapeCsvField,
     escapeMarkdownCell,
     extractYouTubeVideoId,
+    extractJsonObjectAfterMarker,
     extractPublishDateFromYouTubeHtml,
+    extractYouTubeMetadataFromHtml,
+    normalizeYouTubeCacheEntry,
     formatCsv,
     formatJson,
     formatMarkdown,
