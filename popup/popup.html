@@ -1,52 +1,70 @@
 <!doctype html>
-<meta charset="utf-8">
-
-<script	src="/shared/shared.js"></script>
-<script	src="popup.js"></script>
-
-<link href="/shared/shared.css" rel="stylesheet" type="text/css">
-<link href="popup.css" rel="stylesheet" type="text/css">
-
+<html>
+<head>
+    <meta charset="utf-8">
+    <link href="/shared/shared.css" rel="stylesheet" type="text/css">
+    <link href="popup.css" rel="stylesheet" type="text/css">
+    <script src="/shared/shared.js"></script>
+    <script src="/shared/export-utils.js"></script>
+    <script src="popup.js"></script>
+</head>
 <body>
-    <p class="popup-settings"><span class="popup-button-settings"></span></p>
+    <header class="popup-header">
+        <h1 class="popup-title">Export Tabs URLs Phoenix</h1>
+        <div class="popup-header-actions">
+            <span class="popup-counter" data-i18n="popupCounter" title="Click to open pasted URLs in tabs"></span>
+            <button type="button" id="popup-theme-toggle" class="icon-btn" title="Alternar tema claro / oscuro" aria-label="Alternar tema claro u oscuro">🌙</button>
+            <button type="button" class="icon-btn popup-button-settings" title="Options" aria-label="Options"></button>
+        </div>
+    </header>
 
     <main>
-        <header>
-            <h1>Export Tabs URLs Phoenix 🐦‍🔥</h1>
-            <p class="popup-counter" data-i18n="popupCounter"></p>
-        </header>
-
-        <p class="popup-filter-tabs-container hidden">
+        <div class="popup-filter-tabs-container hidden">
             <input type="text" class="popup-filter-tabs" placeholder="" data-i18n="popupFilterTabsPlaceholder" />
-        </p>
+        </div>
 
-        <p class="popup-textarea-container"><textarea class="popup-textarea"></textarea></p>
+        <div id="popup-yt-status" class="yt-status hidden" role="status" aria-live="polite"></div>
+
+        <div class="popup-textarea-container">
+            <textarea class="popup-textarea" spellcheck="false"></textarea>
+        </div>
 
         <div class="options">
-            <p>
-                <input type="checkbox" id="popup-format" />
-                <label for="popup-format" class="popup-label-format-custom hidden" data-i18n="popupLabelFormatCustom"></label>
-                <label for="popup-format" class="popup-label-format-titles" data-i18n="popupLabelFormatTitles"></label>
-            </p>
+            <div class="options-grid">
+                <label class="option-check" for="popup-format">
+                    <input type="checkbox" id="popup-format" />
+                    <span class="popup-label-format-custom hidden" data-i18n="popupLabelFormatCustom"></span>
+                    <span class="popup-label-format-titles" data-i18n="popupLabelFormatTitles"></span>
+                </label>
 
-            <!--
-            <p class="hidden">
-            -->
-            <p>
-                <input type="checkbox" id="popup-limit-window" />
-                <label for="popup-limit-window" data-i18n="popupLimitWindow"></label>
-            </p>
+                <label class="option-check" for="popup-limit-window">
+                    <input type="checkbox" id="popup-limit-window" />
+                    <span data-i18n="popupLimitWindow"></span>
+                </label>
 
-            <p class="file-name-wrapper">
-              <label for="popup-custom-file-name" data-i18n="popupCustomFileName"></label>
-              <input id="popup-custom-file-name" type="text" />
-            </p>
+                <label class="option-check option-check-yt" for="popup-youtube-only">
+                    <input type="checkbox" id="popup-youtube-only" />
+                    <span>Videos de YouTube</span>
+                </label>
+            </div>
+
+            <div class="file-name-wrapper">
+                <label for="popup-custom-file-name" data-i18n="popupCustomFileName"></label>
+                <input id="popup-custom-file-name" type="text" placeholder="YYYYMMDDTHHMMSS_ExportTabsURLsPhoenix" />
+            </div>
         </div>
     </main>
 
     <footer>
-        <span class="popup-button-copy" data-i18n="popupButtonCopy"></span>
-        <span class="popup-button-export" data-i18n="popupButtonExport"></span>
-        <span class="popup-button-export-html" data-i18n="popupExportHTMLNetscapeFormat"></span>
+        <button type="button" class="btn btn-primary popup-button-copy" data-i18n="popupButtonCopy"></button>
+        <div class="export-group" role="group" aria-label="Export formats">
+            <span class="export-label">Export:</span>
+            <button type="button" class="btn btn-format popup-button-export" title="Export as .txt">TXT</button>
+            <button type="button" class="btn btn-format popup-button-export-html" title="Export HTML (Netscape Bookmarks)">HTML</button>
+            <button type="button" class="btn btn-format popup-button-export-csv" title="Export as .csv (RFC 4180)">CSV</button>
+            <button type="button" class="btn btn-format popup-button-export-json" title="Export as .json">JSON</button>
+            <button type="button" class="btn btn-format popup-button-export-md" title="Export as .md (Markdown)">MD</button>
+        </div>
     </footer>
 </body>
+</html>
