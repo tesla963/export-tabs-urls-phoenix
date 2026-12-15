@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <title>Caja Negra YouTube → Obsidian (Por-Ordenar)</title>
+    <link href="/shared/shared.css" rel="stylesheet" type="text/css">
+    <link href="processor.css" rel="stylesheet" type="text/css">
+    <script src="/shared/shared.js"></script>
+    <script src="/shared/export-utils.js"></script>
+    <script src="/shared/yt-cache.js"></script>
+    <script src="processor.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header class="page-header">
+            <div>
+                <h1>Caja negra YouTube → Obsidian</h1>
+                <p class="subtitle">Captura automática silenciosa al abrir videos de YouTube. Procesa los pendientes a <code>Por-Ordenar/</code> sin duplicados.</p>
+            </div>
+            <button type="button" id="btn-refresh" class="btn">↻ Actualizar</button>
+        </header>
+
+        <section class="stats-grid">
+            <div class="stat-card">
+                <span class="stat-label">Pendientes de procesar</span>
+                <strong id="stat-pending" class="stat-value accent">0</strong>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Ya exportados</span>
+                <strong id="stat-exported" class="stat-value">0</strong>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Total en caja negra</span>
+                <strong id="stat-total" class="stat-value">0</strong>
+            </div>
+        </section>
+
+        <section class="panel">
+            <div class="folder-row">
+                <div>
+                    <strong>Carpeta destino:</strong>
+                    <span id="folder-label" class="muted">Ninguna seleccionada (elige <code>Main_Info</code> o <code>Por-Ordenar</code>)</span>
+                </div>
+                <button type="button" id="btn-pick-folder" class="btn">Elegir carpeta…</button>
+            </div>
+
+            <div class="actions-row">
+                <button type="button" id="btn-process-fs" class="btn btn-primary">Procesar pendientes a Por-Ordenar</button>
+                <button type="button" id="btn-process-zip" class="btn">Descargar .zip (Por-Ordenar)</button>
+            </div>
+
+            <div id="status-banner" class="status-banner hidden" role="status" aria-live="polite"></div>
+        </section>
+
+        <section class="panel">
+            <div class="list-header">
+                <h2>Videos capturados</h2>
+                <label class="toggle-exported">
+                    <input type="checkbox" id="chk-show-exported" />
+                    <span>Mostrar ya exportados</span>
+                </label>
+            </div>
+
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Estado</th>
+                            <th>Publicado</th>
+                            <th>Canal</th>
+                            <th>Vistas</th>
+                            <th>Título</th>
+                            <th>Desc.</th>
+                        </tr>
+                    </thead>
+                    <tbody id="videos-tbody"></tbody>
+                </table>
+                <p id="empty-state" class="empty-state hidden">No hay videos pendientes en la caja negra. Abre videos de YouTube en Brave y se guardarán automáticamente aquí.</p>
+            </div>
+        </section>
+    </div>
+</body>
+</html>

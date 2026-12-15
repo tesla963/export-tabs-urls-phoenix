@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "name": "__MSG_appName__",
     "description": "__MSG_appDesc__",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "default_locale": "en_US",
     "icons": {
         "16": "img/icon16.png",
@@ -23,6 +23,31 @@
     "background": {
         "service_worker": "background/sw.js"
     },
+    "content_scripts": [
+        {
+            "matches": [
+                "https://www.youtube.com/*",
+                "https://m.youtube.com/*",
+                "https://music.youtube.com/*"
+            ],
+            "js": [
+                "content/yt-page-bridge.js"
+            ],
+            "run_at": "document_idle",
+            "world": "MAIN"
+        },
+        {
+            "matches": [
+                "https://www.youtube.com/*",
+                "https://m.youtube.com/*",
+                "https://music.youtube.com/*"
+            ],
+            "js": [
+                "content/yt-capture.js"
+            ],
+            "run_at": "document_idle"
+        }
+    ],
     "options_ui": {
         "page": "options/options.html"
     },

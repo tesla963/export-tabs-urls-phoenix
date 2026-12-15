@@ -532,10 +532,223 @@
       + d.getSeconds().toString().padStart(2, '0')
   }
 
+  /**
+   * Escape a string for safe inclusion inside YAML double quotes.
+   * Collapses CR/LF to spaces so single-line frontmatter properties never break Obsidian YAML.
+   * @param {*} value
+   * @returns {string}
+   */
+  function escapeYamlString (value) {
+    return '"' + String(value ?? '')
+      .replace(/\r?\n/g, ' ')
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .trim() + '"'
+  }
+
+  /**
+   * Format numeric view count nicely (e.g. "10368" -> "10,368") if numeric.
+   * @param {*} rawViews
+   * @returns {string}
+   */
+  function formatViewCount (rawViews) {
+    if (rawViews === undefined || rawViews === null || rawViews === '') return ''
+    const str = String(rawViews).trim()
+    if (/^\d+$/.test(str)) {
+      return Number(str).toLocaleString('en-US')
+    }
+    return str
+  }
+
+  /**
+   * Build an Obsidian-safe note filename: `YYYY-MM-DD - Sanitized Title.md`
+   * (or `sin-fecha - Sanitized Title.md` if no publish date).
+   * Strips YouTube's trailing " - YouTube" suffix and replaces forbidden macOS/Obsidian chars.
+   * @param {{ title?: string, published?: string|null, videoId?: string }} video
+   * @returns {string}
+   */
+  function buildObsidianFileName (video) {
+    const pub = normalizeDateString(video && video.published) || 'sin-fecha'
+    let title = String((video && video.title) || (video && video.videoId) || 'Sin titulo')
+      .replace(/\s*-\s*YouTube\s*$/i, '')
+      .replace(/[\\/:*?"<>|#^[\]\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+
+    if (!title) title = (video && video.videoId) || 'Sin titulo'
+    if (title.length > 140) title = title.slice(0, 140).trim()
+
+    return pub + ' - ' + title + '.md'
+  }
+
+  /**
+   * Render a YouTube video as an Obsidian Markdown note matching Jorge's Web Clipper schema:
+   * - YAML frontmatter: title, rename_name, published, channel, views, description, url, tags
+   * - Body: # Title, Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
+   * @param {{ videoId?: string, title?: string, url?: string, published?: string|null, channel?: string|null, views?: string|null, description?: string|null }} video
+   * @returns {string}
+   */
+  function formatObsidianNote (video) {
+    const title = String((video && video.title) || (video && video.videoId) || 'Sin título')
+      .replace(/\s*-\s*YouTube\s*$/i, '')
+      .replace(/\r?\n/g, ' ')
+      .trim()
+    const published = normalizeDateString(video && video.published) || ''
+    const channel = String((video && video.channel) || '').trim()
+    const views = formatViewCount(video && video.views)
+    const canonicalUrl = (video && video.url) ||
+      (video && video.videoId ? 'https://www.youtube.com/watch?v=' + video.videoId : '')
+    const fullDescription = typeof (video && video.description) === 'string'
+      ? video.description.trim()
+      : ''
+    const summaryDescription = fullDescription.length > 240
+      ? fullDescription.slice(0, 240).trim() + '…'
+      : fullDescription
+
+    const lines = [
+      '---',
+      'title: ' + escapeYamlString(title),
+      'rename_name:',
+      'published: ' + (published || ''),
+      'channel: ' + escapeYamlString(channel),
+      'views: ' + escapeYamlString(views),
+      'description: ' + escapeYamlString(summaryDescription),
+      'url: ' + canonicalUrl,
+      'tags:',
+      '  - youtube',
+      '---',
+      '# ' + title,
+      '',
+      '**Canal:** ' + (channel || 'desconocido'),
+      '**Publicado:** ' + (published || 'desconocida'),
+      '**Vistas:** ' + (views || 'desconocidas'),
+      '**Enlace:** ' + canonicalUrl,
+      '',
+      '## Descripción',
+      '',
+      fullDescription || '(sin descripción)',
+      ''
+    ]
+    return lines.join('\n')
+  }
+
+  /**
+   * Minimal pure-JS ZIP (STORE / uncompressed) archive builder for UTF-8 text files.
+   * Used as a zero-dependency fallback when downloading notes as a .zip archive.
+   * @param {Array<{ name: string, content: string }>} files
+   * @returns {Uint8Array}
+   */
+  function buildStoreZip (files) {
+    const encoder = typeof TextEncoder !== 'undefined'
+      ? new TextEncoder()
+      : {
+          encode: function (s) {
+            const utf8 = unescape(encodeURIComponent(s))
+            const arr = new Uint8Array(utf8.length)
+            for (let i = 0; i < utf8.length; i++) arr[i] = utf8.charCodeAt(i)
+            return arr
+          }
+        }
+
+    // Standard CRC-32 table
+    const crcTable = new Uint32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+      }
+      crcTable[n] = c >>> 0
+    }
+    function crc32 (bytes) {
+      let c = 0xffffffff
+      for (let i = 0; i < bytes.length; i++) {
+        c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8)
+      }
+      return (c ^ 0xffffffff) >>> 0
+    }
+
+    const localParts = []
+    const centralParts = []
+    let offset = 0
+
+    for (const file of files) {
+      const nameBytes = encoder.encode(file.name)
+      const dataBytes = encoder.encode(file.content)
+      const crc = crc32(dataBytes)
+
+      // Local file header (30 bytes + name)
+      const lh = new Uint8Array(30 + nameBytes.length)
+      const lv = new DataView(lh.buffer)
+      lv.setUint32(0, 0x04034b50, true) // signature
+      lv.setUint16(4, 20, true)         // version needed
+      lv.setUint16(6, 0x0800, true)     // UTF-8 flag
+      lv.setUint16(8, 0, true)          // compression: STORE
+      lv.setUint16(10, 0, true)         // mod time
+      lv.setUint16(12, 0, true)         // mod date
+      lv.setUint32(14, crc, true)
+      lv.setUint32(18, dataBytes.length, true)
+      lv.setUint32(22, dataBytes.length, true)
+      lv.setUint16(26, nameBytes.length, true)
+      lv.setUint16(28, 0, true)
+      lh.set(nameBytes, 30)
+
+      // Central directory header (46 bytes + name)
+      const ch = new Uint8Array(46 + nameBytes.length)
+      const cv = new DataView(ch.buffer)
+      cv.setUint32(0, 0x02014b50, true)
+      cv.setUint16(4, 20, true)
+      cv.setUint16(6, 20, true)
+      cv.setUint16(8, 0x0800, true)
+      cv.setUint16(10, 0, true)
+      cv.setUint16(12, 0, true)
+      cv.setUint16(14, 0, true)
+      cv.setUint32(16, crc, true)
+      cv.setUint32(20, dataBytes.length, true)
+      cv.setUint32(24, dataBytes.length, true)
+      cv.setUint16(28, nameBytes.length, true)
+      cv.setUint16(30, 0, true)
+      cv.setUint16(32, 0, true)
+      cv.setUint16(34, 0, true)
+      cv.setUint16(36, 0, true)
+      cv.setUint32(38, 0, true)
+      cv.setUint32(42, offset, true)
+      ch.set(nameBytes, 46)
+
+      localParts.push(lh, dataBytes)
+      centralParts.push(ch)
+      offset += lh.length + dataBytes.length
+    }
+
+    let centralSize = 0
+    for (const c of centralParts) centralSize += c.length
+
+    // End of central directory record (22 bytes)
+    const eocd = new Uint8Array(22)
+    const ev = new DataView(eocd.buffer)
+    ev.setUint32(0, 0x06054b50, true)
+    ev.setUint16(4, 0, true)
+    ev.setUint16(6, 0, true)
+    ev.setUint16(8, files.length, true)
+    ev.setUint16(10, files.length, true)
+    ev.setUint32(12, centralSize, true)
+    ev.setUint32(16, offset, true)
+    ev.setUint16(20, 0, true)
+
+    const totalLen = offset + centralSize + eocd.length
+    const out = new Uint8Array(totalLen)
+    let pos = 0
+    for (const p of localParts) { out.set(p, pos); pos += p.length }
+    for (const c of centralParts) { out.set(c, pos); pos += c.length }
+    out.set(eocd, pos)
+    return out
+  }
+
   const api = {
     escapeHtml,
     escapeCsvField,
     escapeMarkdownCell,
+    escapeYamlString,
+    formatViewCount,
     extractYouTubeVideoId,
     extractJsonObjectAfterMarker,
     extractPublishDateFromYouTubeHtml,
@@ -545,6 +758,9 @@
     formatJson,
     formatMarkdown,
     formatNetscapeHtml,
+    buildObsidianFileName,
+    formatObsidianNote,
+    buildStoreZip,
     generateIsoLikeDateString
   }
 

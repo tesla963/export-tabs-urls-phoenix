@@ -1,21 +1,22 @@
 /**
- * IndexedDB-backed cache for YouTube video metadata ({ published, channel, views, description, complete }).
+ * IndexedDB-backed local "Black Box" store for YouTube video metadata (v0.4.0).
  *
- * Why IndexedDB instead of chrome.storage.local:
- * - chrome.storage.local is capped at 10 MB without unlimitedStorage; 900+ videos with full
- *   untruncated descriptions (2-5 KB each) can approach or exceed that limit.
- * - IndexedDB provides large browser-managed storage quota with zero extra permissions and
- *   zero external libraries.
+ * Database: `ExportTabsYouTubeCache` (v2)
+ * - Store `videos` (keyPath: `videoId`):
+ *     { videoId, title, url, published, channel, views, description, complete, capturedAt, exportedAt }
+ * - Store `handles` (keyPath: `key`):
+ *     Persists FileSystemDirectoryHandle for Obsidian vault / Por-Ordenar folder.
  *
- * Automatically migrates legacy v0.2.17 `chrome.storage.local.ytPublishDateCache`
- * (string dates) into IndexedDB entries `{ published, channel: null, views: null, description: null, complete: false }`.
+ * Deduplication: `saveCapturedIfNew(entry)` stores each video once per `videoId`
+ * (updates only if an existing entry was an incomplete v0.2.17 date-only migration).
  */
 (function (root) {
   'use strict'
 
   const DB_NAME = 'ExportTabsYouTubeCache'
-  const DB_VERSION = 1
-  const STORE_NAME = 'videos'
+  const DB_VERSION = 2
+  const STORE_VIDEOS = 'videos'
+  const STORE_HANDLES = 'handles'
   const LEGACY_STORAGE_KEY = 'ytPublishDateCache'
 
   let dbPromise = null
@@ -30,8 +31,11 @@
         const req = indexedDB.open(DB_NAME, DB_VERSION)
         req.onupgradeneeded = function (event) {
           const db = event.target.result
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME, { keyPath: 'videoId' })
+          if (!db.objectStoreNames.contains(STORE_VIDEOS)) {
+            db.createObjectStore(STORE_VIDEOS, { keyPath: 'videoId' })
+          }
+          if (!db.objectStoreNames.contains(STORE_HANDLES)) {
+            db.createObjectStore(STORE_HANDLES, { keyPath: 'key' })
           }
         }
         req.onsuccess = function () { resolve(req.result) }
@@ -43,14 +47,29 @@
     return dbPromise
   }
 
+  async function getVideo (videoId) {
+    if (!videoId) return null
+    const db = await openDb()
+    if (!db) return null
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(STORE_VIDEOS, 'readonly')
+        const req = tx.objectStore(STORE_VIDEOS).get(videoId)
+        req.onsuccess = function () { resolve(req.result || null) }
+        req.onerror = function () { resolve(null) }
+      } catch (_) {
+        resolve(null)
+      }
+    })
+  }
+
   async function readAllFromIdb () {
     const db = await openDb()
     if (!db) return {}
     return new Promise(function (resolve) {
       try {
-        const tx = db.transaction(STORE_NAME, 'readonly')
-        const store = tx.objectStore(STORE_NAME)
-        const req = store.getAll()
+        const tx = db.transaction(STORE_VIDEOS, 'readonly')
+        const req = tx.objectStore(STORE_VIDEOS).getAll()
         req.onsuccess = function () {
           const map = {}
           const rows = req.result || []
@@ -70,13 +89,13 @@
 
   async function putMany (entriesMap) {
     const keys = Object.keys(entriesMap || {})
-    if (keys.length === 0) return
+    if (keys.length === 0) return true
     const db = await openDb()
-    if (!db) return
+    if (!db) return false
     return new Promise(function (resolve) {
       try {
-        const tx = db.transaction(STORE_NAME, 'readwrite')
-        const store = tx.objectStore(STORE_NAME)
+        const tx = db.transaction(STORE_VIDEOS, 'readwrite')
+        const store = tx.objectStore(STORE_VIDEOS)
         for (const videoId of keys) {
           const record = Object.assign({ videoId: videoId }, entriesMap[videoId])
           store.put(record)
@@ -85,15 +104,75 @@
         tx.onerror = function () { resolve(false) }
         tx.onabort = function () { resolve(false) }
       } catch (_) {
-        resolve()
+        resolve(false)
       }
     })
   }
 
   /**
+   * Deduplicated black-box capture:
+   * - If `videoId` already exists with `complete: true` and a title, skip (saved once per video).
+   * - Otherwise store the full captured record while preserving any prior `exportedAt`.
+   * @param {Object} entry
+   * @returns {Promise<{ saved: boolean, reason: string }>}
+   */
+  async function saveCapturedIfNew (entry) {
+    if (!entry || !entry.videoId) {
+      return { saved: false, reason: 'invalid' }
+    }
+    const existing = await getVideo(entry.videoId)
+    if (existing && existing.complete && existing.title) {
+      return { saved: false, reason: 'duplicate' }
+    }
+
+    const record = {
+      videoId: entry.videoId,
+      title: entry.title || (existing && existing.title) || '',
+      url: entry.url || ('https://www.youtube.com/watch?v=' + entry.videoId),
+      published: entry.published || (existing && existing.published) || null,
+      channel: entry.channel || (existing && existing.channel) || null,
+      views: entry.views !== undefined && entry.views !== null && entry.views !== ''
+        ? String(entry.views)
+        : ((existing && existing.views) || null),
+      description: typeof entry.description === 'string'
+        ? entry.description
+        : ((existing && typeof existing.description === 'string') ? existing.description : null),
+      complete: true,
+      capturedAt: (existing && existing.capturedAt) || Date.now(),
+      exportedAt: (existing && existing.exportedAt) || null
+    }
+
+    const ok = await putMany({ [record.videoId]: record })
+    return { saved: ok, reason: ok ? 'stored' : 'error' }
+  }
+
+  /**
+   * Mark a list of videoIds as exported to Obsidian (`exportedAt = Date.now()`).
+   * @param {string[]} videoIds
+   * @returns {Promise<number>}
+   */
+  async function markExported (videoIds) {
+    if (!Array.isArray(videoIds) || videoIds.length === 0) return 0
+    const all = await readAllFromIdb()
+    const now = Date.now()
+    const updates = {}
+    let count = 0
+    for (const id of videoIds) {
+      if (all[id]) {
+        updates[id] = Object.assign({}, all[id], { exportedAt: now })
+        count += 1
+      }
+    }
+    if (count > 0) {
+      await putMany(updates)
+    }
+    return count
+  }
+
+  /**
    * Load all cached YouTube metadata entries from IndexedDB and migrate any legacy
    * string entries from chrome.storage.local[ytPublishDateCache].
-   * @param {Object} legacyCacheObj - value read from chrome.storage.local[ytPublishDateCache]
+   * @param {Object} legacyCacheObj
    * @returns {Promise<Object<string, Object>>}
    */
   async function loadAndMigrate (legacyCacheObj) {
@@ -107,7 +186,7 @@
         if (cache[id] && cache[id].complete) continue
         const norm = normalize(legacyCacheObj[id])
         if (norm) {
-          cache[id] = Object.assign({ videoId: id }, norm)
+          cache[id] = Object.assign({ videoId: id, exportedAt: null }, norm)
           toMigrate[id] = cache[id]
         }
       }
@@ -126,9 +205,57 @@
     return cache
   }
 
+  /**
+   * Save a FileSystemDirectoryHandle in IndexedDB `handles` store.
+   * @param {string} key
+   * @param {*} handle
+   * @returns {Promise<boolean>}
+   */
+  async function saveHandle (key, handle) {
+    const db = await openDb()
+    if (!db) return false
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(STORE_HANDLES, 'readwrite')
+        tx.objectStore(STORE_HANDLES).put({ key: key, handle: handle, savedAt: Date.now() })
+        tx.oncomplete = function () { resolve(true) }
+        tx.onerror = function () { resolve(false) }
+        tx.onabort = function () { resolve(false) }
+      } catch (_) {
+        resolve(false)
+      }
+    })
+  }
+
+  /**
+   * Load a persisted FileSystemDirectoryHandle from IndexedDB `handles` store.
+   * @param {string} key
+   * @returns {Promise<*|null>}
+   */
+  async function loadHandle (key) {
+    const db = await openDb()
+    if (!db) return null
+    return new Promise(function (resolve) {
+      try {
+        const tx = db.transaction(STORE_HANDLES, 'readonly')
+        const req = tx.objectStore(STORE_HANDLES).get(key)
+        req.onsuccess = function () { resolve(req.result ? req.result.handle : null) }
+        req.onerror = function () { resolve(null) }
+      } catch (_) {
+        resolve(null)
+      }
+    })
+  }
+
   root.YtCache = {
     LEGACY_STORAGE_KEY,
+    getVideo,
+    readAllFromIdb,
+    putMany,
+    saveCapturedIfNew,
+    markExported,
     loadAndMigrate,
-    putMany
+    saveHandle,
+    loadHandle
   }
 })(typeof globalThis !== 'undefined' ? globalThis : this)

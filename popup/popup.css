@@ -199,34 +199,38 @@ main {
     border-color: var(--error-border);
 }
 
-/* YouTube fetch status & manual batch bar */
-.yt-bar {
+/* Black Box status & Procesar bar */
+.blackbox-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     padding: 5px 8px;
     border-radius: 5px;
-    background: var(--warn-bg);
-    color: var(--warn-text);
+    background: var(--badge-bg);
+    color: var(--badge-text);
     font-size: 11.5px;
     font-weight: 500;
 }
 
-.yt-bar.yt-bar-blocked {
-    border: 1px solid var(--error-border);
-}
-
-.yt-status-text {
+.blackbox-status-text {
     flex: 1 1 auto;
     min-width: 0;
 }
 
-.btn-yt-fetch {
+.btn-process {
     flex-shrink: 0;
-    padding: 3px 8px;
-    font-size: 11px;
+    padding: 3px 9px;
+    font-size: 11.5px;
     font-weight: 600;
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.btn-process:hover {
+    background: var(--accent-hover);
+    border-color: var(--accent-hover);
 }
 
 /* Textarea */

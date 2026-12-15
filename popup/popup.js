@@ -1,6 +1,6 @@
 var
   popupButtonSettings, popupThemeToggle, popupCounter, popupTextarea, popupTextareaContainer,
-  popupFilterTabs, popupFilterTabsContainer, popupYtBar, popupYtStatus, popupYtFetchBtn,
+  popupFilterTabs, popupFilterTabsContainer, popupBlackboxStatus, popupBtnProcess,
   popupButtonCopy, popupButtonExport, popupButtonExportHtml,
   popupButtonExportCsv, popupButtonExportJson, popupButtonExportMd,
   popupCustomFileName,
@@ -18,23 +18,16 @@ var defaultPopupStates = {
 }
 
 var YT_LEGACY_CACHE_KEY = 'ytPublishDateCache'
-var YT_BLOCKED_UNTIL_KEY = 'ytBlockedUntil'
-var YT_BATCH_STATE_KEY = 'ytBatchState'
+var BLACKBOX_STATS_KEY = 'ytBlackboxStats'
 var THEME_KEY = 'theme'
 
-var YT_MAX_BATCH_PER_CLICK = 20
-var YT_STALE_BATCH_MS = 2 * 60 * 1000 // 2 minutes
-
-// Map of videoId -> { videoId, published, channel, views, description, complete }
+// Map of videoId -> { videoId, title, url, published, channel, views, description, complete, capturedAt, exportedAt }
 var ytMetadataCache = {}
-var ytBlockedUntil = 0
-var ytBatchState = { active: false, completed: 0, total: 0, updatedAt: 0 }
-var pendingMissingVideoIds = []
 var lastFilteredItems = []
 var lastResolvedHeader = ''
+var lastRenderedText = ''
 
 function ignoreRuntimeError () {
-  // Reading chrome.runtime.lastError prevents Chromium from logging "Unchecked runtime.lastError"
   return chrome && chrome.runtime ? chrome.runtime.lastError : null
 }
 
@@ -56,9 +49,8 @@ w.addEventListener('load', function () {
   popupThemeToggle = d.getElementById('popup-theme-toggle')
   popupFilterTabs = d.getElementsByClassName('popup-filter-tabs')[0]
   popupFilterTabsContainer = d.getElementsByClassName('popup-filter-tabs-container')[0]
-  popupYtBar = d.getElementById('popup-yt-bar')
-  popupYtStatus = d.getElementById('popup-yt-status')
-  popupYtFetchBtn = d.getElementById('popup-yt-fetch-btn')
+  popupBlackboxStatus = d.getElementById('popup-blackbox-status')
+  popupBtnProcess = d.getElementById('popup-btn-process')
   popupTextarea = d.getElementsByClassName('popup-textarea')[0]
   popupTextareaContainer = d.getElementsByClassName('popup-textarea-container')[0]
   popupFormat = d.getElementById('popup-format')
@@ -87,6 +79,10 @@ w.addEventListener('load', function () {
     chrome.runtime.openOptionsPage()
   })
 
+  popupBtnProcess.addEventListener('click', function () {
+    chrome.tabs.create({ url: chrome.runtime.getURL('processor/processor.html') }, ignoreRuntimeError)
+  })
+
   popupFormat.addEventListener('change', function () {
     savePopupStates()
     updatePopup()
@@ -102,12 +98,12 @@ w.addEventListener('load', function () {
     updatePopup()
   })
 
-  popupYtFetchBtn.addEventListener('click', function () {
-    startManualYouTubeBatch()
-  })
-
   popupFilterTabs.addEventListener('input', function () {
     updatePopup()
+  })
+
+  popupTextarea.addEventListener('input', function () {
+    lastRenderedText = popupTextarea.value
   })
 
   popupButtonCopy.addEventListener('click', function () {
@@ -134,21 +130,9 @@ w.addEventListener('load', function () {
     downloadMarkdown()
   })
 
-  // Stay in sync with background service worker progress and circuit breaker
   chrome.storage.onChanged.addListener(function (changes, areaName) {
     if (areaName !== 'local') return
-    var needsRefresh = false
-    if (changes[YT_BLOCKED_UNTIL_KEY]) {
-      ytBlockedUntil = typeof changes[YT_BLOCKED_UNTIL_KEY].newValue === 'number'
-        ? changes[YT_BLOCKED_UNTIL_KEY].newValue
-        : 0
-      needsRefresh = true
-    }
-    if (changes[YT_BATCH_STATE_KEY]) {
-      ytBatchState = normalizeBatchState(changes[YT_BATCH_STATE_KEY].newValue)
-      needsRefresh = true
-    }
-    if (needsRefresh) {
+    if (changes[BLACKBOX_STATS_KEY]) {
       reloadYtCacheAndUpdate()
     }
   })
@@ -156,20 +140,6 @@ w.addEventListener('load', function () {
   localization()
   loadInitialState()
 })
-
-function normalizeBatchState (raw) {
-  if (!raw || typeof raw !== 'object') {
-    return { active: false, completed: 0, total: 0, updatedAt: 0 }
-  }
-  var updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : 0
-  var isStale = raw.active && updatedAt > 0 && (Date.now() - updatedAt > YT_STALE_BATCH_MS)
-  return {
-    active: Boolean(raw.active) && !isStale,
-    completed: typeof raw.completed === 'number' ? raw.completed : 0,
-    total: typeof raw.total === 'number' ? raw.total : 0,
-    updatedAt: updatedAt
-  }
-}
 
 function getEffectiveTheme (savedTheme) {
   if (savedTheme === 'light' || savedTheme === 'dark') return savedTheme
@@ -213,6 +183,20 @@ function resolveCurrentWindowId () {
   })
 }
 
+function renderBlackboxSummary () {
+  if (!popupBlackboxStatus) return
+  var rows = Object.values(ytMetadataCache)
+  var captured = 0
+  var pending = 0
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i]
+    if (!row || !row.complete) continue
+    captured += 1
+    if (!row.exportedAt) pending += 1
+  }
+  popupBlackboxStatus.textContent = 'Caja negra: ' + pending + ' pendiente(s) · ' + captured + ' capturado(s)'
+}
+
 function reloadYtCacheAndUpdate () {
   var p = typeof YtCache !== 'undefined'
     ? YtCache.loadAndMigrate(null)
@@ -222,6 +206,7 @@ function reloadYtCacheAndUpdate () {
   }).catch(function () {
     // Keep existing in-memory cache
   }).then(function () {
+    renderBlackboxSummary()
     updatePopup()
   })
 }
@@ -229,14 +214,15 @@ function reloadYtCacheAndUpdate () {
 function loadInitialState () {
   var winPromise = resolveCurrentWindowId()
 
+  // Clean up deprecated v0.3.0 fetch/circuit-breaker keys if present
+  chrome.storage.local.remove(['ytBlockedUntil', 'ytBatchState'], ignoreRuntimeError)
+
   chrome.storage.local.get(
     {
       options: defaultOptions.options,
       states: defaultPopupStates.states,
       [THEME_KEY]: null,
-      [YT_LEGACY_CACHE_KEY]: null,
-      [YT_BLOCKED_UNTIL_KEY]: 0,
-      [YT_BATCH_STATE_KEY]: null
+      [YT_LEGACY_CACHE_KEY]: null
     },
     function (items) {
       if (ignoreRuntimeError() || !items) {
@@ -259,9 +245,6 @@ function loadInitialState () {
       popupFormat.checked = Boolean(states.format)
       popupYouTubeOnly.checked = Boolean(states.youtubeOnly)
 
-      ytBlockedUntil = typeof items[YT_BLOCKED_UNTIL_KEY] === 'number' ? items[YT_BLOCKED_UNTIL_KEY] : 0
-      ytBatchState = normalizeBatchState(items[YT_BATCH_STATE_KEY])
-
       applyTheme(items[THEME_KEY])
 
       var cachePromise = typeof YtCache !== 'undefined'
@@ -277,71 +260,11 @@ function loadInitialState () {
           ytMetadataCache = {}
         })
         .then(function () {
+          renderBlackboxSummary()
           updatePopup()
         })
     }
   )
-}
-
-function isYouTubeBlocked () {
-  return ytBlockedUntil > Date.now()
-}
-
-function getBlockedRemainingMinutes () {
-  return Math.max(1, Math.ceil((ytBlockedUntil - Date.now()) / 60000))
-}
-
-function renderYtBar () {
-  if (!popupYtBar || !popupYtStatus || !popupYtFetchBtn) return
-
-  if (!popupYouTubeOnly || !popupYouTubeOnly.checked) {
-    popupYtBar.classList.add('hidden')
-    popupYtBar.classList.remove('yt-bar-blocked')
-    popupYtStatus.textContent = ''
-    popupYtFetchBtn.classList.add('hidden')
-    popupYtFetchBtn.textContent = ''
-    return
-  }
-
-  if (isYouTubeBlocked()) {
-    var mins = getBlockedRemainingMinutes()
-    popupYtBar.classList.remove('hidden')
-    popupYtBar.classList.add('yt-bar-blocked')
-    popupYtStatus.textContent = 'YouTube pidió verificación anti-bot; se detuvo la consulta (pausa ~' + mins + ' min).'
-    popupYtFetchBtn.classList.add('hidden')
-    popupYtFetchBtn.textContent = ''
-    popupYtFetchBtn.disabled = true
-    return
-  }
-
-  popupYtBar.classList.remove('yt-bar-blocked')
-
-  if (ytBatchState.active) {
-    popupYtBar.classList.remove('hidden')
-    popupYtStatus.textContent = 'Obteniendo metadata de YouTube… (' + ytBatchState.completed + '/' + ytBatchState.total + ')'
-    popupYtFetchBtn.classList.add('hidden')
-    popupYtFetchBtn.textContent = ''
-    popupYtFetchBtn.disabled = true
-    return
-  }
-
-  var missingCount = pendingMissingVideoIds.length
-  if (missingCount > 0) {
-    var batchSize = Math.min(YT_MAX_BATCH_PER_CLICK, missingCount)
-    popupYtBar.classList.remove('hidden')
-    popupYtStatus.textContent = 'Sin datos completos: ' + missingCount + ' video(s).'
-    popupYtFetchBtn.textContent = missingCount > YT_MAX_BATCH_PER_CLICK
-      ? 'Obtener datos faltantes (' + batchSize + ' de ' + missingCount + ')'
-      : 'Obtener datos faltantes (' + missingCount + ')'
-    popupYtFetchBtn.classList.remove('hidden')
-    popupYtFetchBtn.disabled = false
-    return
-  }
-
-  popupYtBar.classList.add('hidden')
-  popupYtStatus.textContent = ''
-  popupYtFetchBtn.classList.add('hidden')
-  popupYtFetchBtn.textContent = ''
 }
 
 function buildFilterMatcher (needle) {
@@ -358,7 +281,6 @@ function buildFilterMatcher (needle) {
       })
     }
   } catch (_) {
-    // Invalid regex: mark input and fall back to plain case-insensitive substring match
     popupFilterTabs.classList.add('invalid-regex')
     var lower = needle.toLowerCase()
     return function (haystack) {
@@ -371,11 +293,8 @@ function buildFilterMatcher (needle) {
 
 function formatViewsPreview (views) {
   if (!views) return ''
-  var num = Number(views)
-  if (!Number.isNaN(num) && Number.isFinite(num)) {
-    return num.toLocaleString('en-US') + ' views'
-  }
-  return String(views)
+  var formatted = ExportUtils.formatViewCount(views)
+  return formatted ? formatted + ' views' : ''
 }
 
 function updatePopup () {
@@ -391,7 +310,6 @@ function updatePopup () {
     var userInput = popupFilterTabs.value
     var matcher = buildFilterMatcher(userInput)
     var filteredItems = []
-    var missingVideoIds = []
 
     if (popupFormat.checked) format = '{title}\r\n{url}\r\n\r\n'
 
@@ -444,24 +362,15 @@ function updatePopup () {
 
         if (isYouTubeMode) {
           var cached = ytMetadataCache[videoId]
-          if (cached && cached.complete) {
+          if (cached) {
             published = cached.published || ''
             channel = cached.channel || ''
             views = cached.views || ''
             description = typeof cached.description === 'string' ? cached.description : ''
-            displayPublished = published || 'desconocida'
-            displayChannel = channel || 'desconocida'
-            displayViews = views ? formatViewsPreview(views) : 'desconocida'
-          } else {
-            // Preserve migrated publish date from v0.2.17 without auto-fetching
-            published = (cached && cached.published) || ''
-            displayPublished = published || 'desconocida'
-            displayChannel = 'pendiente'
-            displayViews = 'pendiente'
-            if (missingVideoIds.indexOf(videoId) === -1) {
-              missingVideoIds.push(videoId)
-            }
           }
+          displayPublished = published || 'desconocida'
+          displayChannel = channel || 'sin capturar'
+          displayViews = views ? formatViewsPreview(views) : 'sin capturar'
         }
 
         filteredItems.push({
@@ -496,8 +405,7 @@ function updatePopup () {
     }
 
     lastFilteredItems = filteredItems
-    pendingMissingVideoIds = missingVideoIds
-    popupTextarea.value = ''
+    var fullOutput = ''
 
     if (optionsCustomHeader) {
       var nbTabs = (userInput !== '') ? nbFilterMatch : actualNbTabs
@@ -506,41 +414,17 @@ function updatePopup () {
         .replace(/\\r/g, '\r')
         .replace(/{num-tabs}/g, nbTabs)
 
-      popupTextarea.value += header + '\r\n\r\n'
+      fullOutput += header + '\r\n\r\n'
     }
     lastResolvedHeader = header
+    fullOutput += list
+    lastRenderedText = fullOutput
 
-    popupTextarea.value += list
+    popupTextarea.value = fullOutput
     popupCounter.textContent = (userInput !== '') ? nbFilterMatch + ' / ' + actualNbTabs : actualNbTabs
 
     setSeparatorStyle()
-    renderYtBar()
   })
-}
-
-function startManualYouTubeBatch () {
-  if (ytBatchState.active || isYouTubeBlocked()) {
-    renderYtBar()
-    return
-  }
-  var batch = pendingMissingVideoIds.slice(0, YT_MAX_BATCH_PER_CLICK)
-  if (batch.length === 0) {
-    renderYtBar()
-    return
-  }
-
-  ytBatchState = { active: true, completed: 0, total: batch.length, updatedAt: Date.now() }
-  renderYtBar()
-
-  chrome.runtime.sendMessage(
-    { type: 'YT_START_BATCH', videoIds: batch },
-    function () {
-      if (ignoreRuntimeError()) {
-        ytBatchState = { active: false, completed: 0, total: 0, updatedAt: 0 }
-        renderYtBar()
-      }
-    }
-  )
 }
 
 function openUrlsInTabs () {
@@ -560,19 +444,13 @@ function setSeparatorStyle () {
   }
 }
 
-function copyToClipboard () {
-  if (popupButtonCopy.classList.contains('disabled')) return
-
-  popupTextarea.select()
-
-  var message = d.execCommand('copy') ? 'copiedToClipboard' : 'notCopiedToClipboard'
-
+function showCopyNotification (messageKey) {
   if (optionsNotifications) {
     chrome.notifications.create('ExportTabsURLsPhoenix', {
       'type': 'basic',
       'title': chrome.i18n.getMessage('appName'),
       'iconUrl': '../img/icon128.png',
-      'message': chrome.i18n.getMessage(message)
+      'message': chrome.i18n.getMessage(messageKey)
     }, ignoreRuntimeError)
   }
 
@@ -584,6 +462,38 @@ function copyToClipboard () {
     }
     popupButtonCopy.classList.remove('disabled')
   }, 3000)
+}
+
+/**
+ * Copy full text using the modern async Clipboard API (`navigator.clipboard.writeText`),
+ * avoiding DOM textarea selection truncation on large lists (~900+ videos).
+ * Falls back to `execCommand('copy')` only if Clipboard API is unavailable.
+ */
+function copyToClipboard () {
+  if (popupButtonCopy.classList.contains('disabled')) return
+
+  var textToCopy = lastRenderedText || popupTextarea.value
+
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(textToCopy)
+      .then(function () {
+        showCopyNotification('copiedToClipboard')
+      })
+      .catch(function () {
+        popupTextarea.focus()
+        popupTextarea.select()
+        popupTextarea.setSelectionRange(0, popupTextarea.value.length)
+        var ok = d.execCommand('copy')
+        showCopyNotification(ok ? 'copiedToClipboard' : 'notCopiedToClipboard')
+      })
+    return
+  }
+
+  popupTextarea.focus()
+  popupTextarea.select()
+  popupTextarea.setSelectionRange(0, popupTextarea.value.length)
+  var message = d.execCommand('copy') ? 'copiedToClipboard' : 'notCopiedToClipboard'
+  showCopyNotification(message)
 }
 
 function sanitizeFileName (name) {
@@ -617,8 +527,7 @@ function triggerFileDownload (content, extension, mimeType) {
 }
 
 function downloadTxt () {
-  var list = popupTextarea.value
-  // fix inconsistent behaviour on Windows, see https://github.com/alct/export-tabs-urls/issues/2
+  var list = lastRenderedText || popupTextarea.value
   if (os === 'win') list = list.replace(/\r?\n/g, '\r\n')
   triggerFileDownload(list, 'txt', 'text/plain')
 }
