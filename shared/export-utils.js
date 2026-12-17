@@ -595,9 +595,18 @@
   }
 
   /**
+   * Build the standard YouTube thumbnail URL (hqdefault.jpg exists for every video).
+   * @param {string} videoId
+   * @returns {string}
+   */
+  function youtubeThumbnailUrl (videoId) {
+    return 'https://i.ytimg.com/vi/' + encodeURIComponent(videoId) + '/hqdefault.jpg'
+  }
+
+  /**
    * Render a YouTube video as an Obsidian Markdown note matching Jorge's Web Clipper schema:
-   * - YAML frontmatter: title, rename_name, published, channel, views, description, url, tags
-   * - Body: # Title, Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
+   * - YAML frontmatter: title, rename_name, published, channel, views, description, url, image (if videoId), tags
+   * - Body: # Title, ![miniatura](...) (if videoId), Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
    * Uses `effectiveDescription(video)` so user edits take precedence over the original description.
    * @param {{ videoId?: string, title?: string, url?: string, published?: string|null, channel?: string|null, views?: string|null, description?: string|null, editedDescription?: string }} video
    * @returns {string}
@@ -610,8 +619,17 @@
     const published = normalizeDateString(video && video.published) || ''
     const channel = String((video && video.channel) || '').trim()
     const views = formatViewCount(video && video.views)
+    let resolvedId = (video && typeof video.videoId === 'string' && video.videoId.trim()) ? video.videoId.trim() : null
+    if (!resolvedId && video && typeof video.url === 'string') {
+      resolvedId = extractYouTubeVideoId(video.url)
+      if (!resolvedId) {
+        const m = video.url.match(/[?&]v=([a-zA-Z0-9_-]{11})/)
+        if (m) resolvedId = m[1]
+      }
+    }
     const canonicalUrl = (video && video.url) ||
-      (video && video.videoId ? 'https://www.youtube.com/watch?v=' + video.videoId : '')
+      (resolvedId ? 'https://www.youtube.com/watch?v=' + resolvedId : '')
+    const thumbUrl = resolvedId ? youtubeThumbnailUrl(resolvedId) : ''
     const fullDescription = effectiveDescription(video).trim()
     const summaryDescription = fullDescription.length > 240
       ? fullDescription.slice(0, 240).trim() + '…'
@@ -625,12 +643,22 @@
       'channel: ' + escapeYamlString(channel),
       'views: ' + escapeYamlString(views),
       'description: ' + escapeYamlString(summaryDescription),
-      'url: ' + canonicalUrl,
+      'url: ' + canonicalUrl
+    ]
+    if (thumbUrl) {
+      lines.push('image: ' + thumbUrl)
+    }
+    lines.push(
       'tags:',
       '  - youtube',
       '---',
       '# ' + title,
-      '',
+      ''
+    )
+    if (thumbUrl) {
+      lines.push('![miniatura](' + thumbUrl + ')', '')
+    }
+    lines.push(
       '**Canal:** ' + (channel || 'desconocido'),
       '**Publicado:** ' + (published || 'desconocida'),
       '**Vistas:** ' + (views || 'desconocidas'),
@@ -640,7 +668,7 @@
       '',
       fullDescription || '(sin descripción)',
       ''
-    ]
+    )
     return lines.join('\n')
   }
 
@@ -807,6 +835,7 @@
     normalizeYouTubeCacheEntry,
     isBlackboxReady,
     effectiveDescription,
+    youtubeThumbnailUrl,
     formatCsv,
     formatJson,
     formatMarkdown,
