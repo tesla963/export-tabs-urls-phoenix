@@ -42,7 +42,7 @@
     return m ? m[1] : null
   }
 
-  function getMatchingPlayerResponse (videoId) {
+  function getMatchingPlayerResponses (videoId) {
     const candidates = []
 
     try {
@@ -75,12 +75,9 @@
       }
     } catch (_) {}
 
-    for (const pr of candidates) {
-      if (pr && pr.videoDetails && pr.videoDetails.videoId === videoId) {
-        return pr
-      }
-    }
-    return null
+    return candidates.filter(function (pr) {
+      return Boolean(pr && pr.videoDetails && pr.videoDetails.videoId === videoId)
+    })
   }
 
   function readMetaDateFromDom () {
@@ -92,10 +89,26 @@
     return null
   }
 
-  function extractCurrentVideoPayload (videoId) {
-    const pr = getMatchingPlayerResponse(videoId)
-    if (!pr) return null
+  function pickLongestDescription (matchingResponses) {
+    let best = ''
+    for (const pr of matchingResponses) {
+      const vd = pr.videoDetails || {}
+      const mf = (pr.microformat && pr.microformat.playerMicroformatRenderer) || {}
+      if (typeof vd.shortDescription === 'string' && vd.shortDescription.length > best.length) {
+        best = vd.shortDescription
+      }
+      if (mf.description && typeof mf.description.simpleText === 'string' && mf.description.simpleText.length > best.length) {
+        best = mf.description.simpleText
+      }
+    }
+    return best
+  }
 
+  function extractCurrentVideoPayload (videoId) {
+    const matching = getMatchingPlayerResponses(videoId)
+    if (matching.length === 0) return null
+
+    const pr = matching[0]
     const vd = pr.videoDetails || {}
     const mf = (pr.microformat && pr.microformat.playerMicroformatRenderer) || {}
 
@@ -110,9 +123,7 @@
       normalizeDate(mf.uploadDate) ||
       readMetaDateFromDom() ||
       null
-    const description = typeof vd.shortDescription === 'string'
-      ? vd.shortDescription
-      : ((mf.description && typeof mf.description.simpleText === 'string') ? mf.description.simpleText : '')
+    const description = pickLongestDescription(matching)
 
     if (!title && !channel && !description) return null
 

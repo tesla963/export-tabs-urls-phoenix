@@ -631,8 +631,8 @@
       (resolvedId ? 'https://www.youtube.com/watch?v=' + resolvedId : '')
     const thumbUrl = resolvedId ? youtubeThumbnailUrl(resolvedId) : ''
     const fullDescription = effectiveDescription(video).trim()
-    const summaryDescription = fullDescription.length > 240
-      ? fullDescription.slice(0, 240).trim() + '…'
+    const summaryDescription = fullDescription.length > 400
+      ? fullDescription.slice(0, 400).trim() + '…'
       : fullDescription
 
     const lines = [
@@ -643,14 +643,14 @@
       lines.push('portada: ' + thumbUrl)
     }
     lines.push(
+      'tags:',
+      '  - youtube',
+      'url: ' + canonicalUrl,
       'rename_name:',
       'published: ' + (published || ''),
       'channel: ' + escapeYamlString(channel),
       'views: ' + escapeYamlString(views),
       'description: ' + escapeYamlString(summaryDescription),
-      'url: ' + canonicalUrl,
-      'tags:',
-      '  - youtube',
       '---',
       '# ' + title,
       ''
