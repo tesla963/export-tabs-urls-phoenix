@@ -582,10 +582,24 @@
   }
 
   /**
+   * Return the effective description for a video: user-edited description if present,
+   * otherwise the original captured description (or empty string).
+   * @param {Object|null|undefined} video
+   * @returns {string}
+   */
+  function effectiveDescription (video) {
+    if (!video || typeof video !== 'object') return ''
+    if (typeof video.editedDescription === 'string') return video.editedDescription
+    if (typeof video.description === 'string') return video.description
+    return ''
+  }
+
+  /**
    * Render a YouTube video as an Obsidian Markdown note matching Jorge's Web Clipper schema:
    * - YAML frontmatter: title, rename_name, published, channel, views, description, url, tags
    * - Body: # Title, Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
-   * @param {{ videoId?: string, title?: string, url?: string, published?: string|null, channel?: string|null, views?: string|null, description?: string|null }} video
+   * Uses `effectiveDescription(video)` so user edits take precedence over the original description.
+   * @param {{ videoId?: string, title?: string, url?: string, published?: string|null, channel?: string|null, views?: string|null, description?: string|null, editedDescription?: string }} video
    * @returns {string}
    */
   function formatObsidianNote (video) {
@@ -598,9 +612,7 @@
     const views = formatViewCount(video && video.views)
     const canonicalUrl = (video && video.url) ||
       (video && video.videoId ? 'https://www.youtube.com/watch?v=' + video.videoId : '')
-    const fullDescription = typeof (video && video.description) === 'string'
-      ? video.description.trim()
-      : ''
+    const fullDescription = effectiveDescription(video).trim()
     const summaryDescription = fullDescription.length > 240
       ? fullDescription.slice(0, 240).trim() + '…'
       : fullDescription
@@ -794,6 +806,7 @@
     extractYouTubeMetadataFromHtml,
     normalizeYouTubeCacheEntry,
     isBlackboxReady,
+    effectiveDescription,
     formatCsv,
     formatJson,
     formatMarkdown,

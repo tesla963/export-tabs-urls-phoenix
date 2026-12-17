@@ -13,6 +13,8 @@
 const THEME_KEY = 'theme'
 const OBSIDIAN_CONFIG_KEY = 'obsidianProcessorConfig'
 const SEND_DELAY_MS = 900
+const DESC_DEBOUNCE_MS = 700
+const DESC_SAVED_INDICATOR_MS = 2000
 
 let allRecords = []
 let isSending = false
@@ -97,6 +99,31 @@ function getRichTitlelessLegacy () {
   })
 }
 
+function autoSizeTextarea (ta) {
+  if (!ta) return
+  ta.style.height = 'auto'
+  const clamped = Math.min(Math.max(ta.scrollHeight, 110), 420)
+  ta.style.height = clamped + 'px'
+}
+
+function renderDescCell (tdDesc, video) {
+  tdDesc.textContent = ''
+  const eff = ExportUtils.effectiveDescription(video)
+  const descLen = eff.length
+  const spanLen = document.createElement('span')
+  spanLen.textContent = descLen > 0 ? (descLen + ' ch') : '0'
+  tdDesc.appendChild(spanLen)
+
+  const original = typeof video.description === 'string' ? video.description : ''
+  const isEdited = typeof video.editedDescription === 'string' && video.editedDescription !== original
+  if (isEdited) {
+    const badgeEdited = document.createElement('span')
+    badgeEdited.className = 'badge badge-edited'
+    badgeEdited.textContent = 'editada'
+    tdDesc.appendChild(badgeEdited)
+  }
+}
+
 function renderTable () {
   const showExported = document.getElementById('chk-show-exported').checked
   const showLegacy = document.getElementById('chk-show-legacy').checked
@@ -151,10 +178,13 @@ function renderTable () {
   }
   emptyState.classList.add('hidden')
 
+  const textareasToResize = []
+
   for (const v of rowsToShow) {
     const ready = ExportUtils.isBlackboxReady(v)
     const hasTitle = typeof v.title === 'string' && v.title.trim() !== ''
     const tr = document.createElement('tr')
+    tr.className = 'video-row'
 
     const tdStatus = document.createElement('td')
     const badge = document.createElement('span')
@@ -201,11 +231,124 @@ function renderTable () {
     }
 
     const tdDesc = document.createElement('td')
-    const descLen = typeof v.description === 'string' ? v.description.length : 0
-    tdDesc.textContent = descLen > 0 ? (descLen + ' ch') : '0'
+    renderDescCell(tdDesc, v)
 
     tr.append(tdStatus, tdPub, tdChan, tdViews, tdTitle, tdDesc)
     tbody.appendChild(tr)
+
+    // Second row: thumbnail (under Publicado + Canal) and editable full description (under Título + Desc.)
+    const trDetail = document.createElement('tr')
+    trDetail.className = 'detail-row'
+
+    const tdEmptyStatus = document.createElement('td')
+
+    const tdThumb = document.createElement('td')
+    tdThumb.colSpan = 2
+    const img = document.createElement('img')
+    img.className = 'detail-thumb'
+    img.loading = 'lazy'
+    img.alt = ''
+    img.src = 'https://i.ytimg.com/vi/' + encodeURIComponent(v.videoId) + '/hqdefault.jpg'
+    img.addEventListener('error', function () {
+      if (!img.dataset.fallbackTried) {
+        img.dataset.fallbackTried = '1'
+        img.src = 'https://i.ytimg.com/vi/' + encodeURIComponent(v.videoId) + '/mqdefault.jpg'
+      } else {
+        img.style.display = 'none'
+      }
+    })
+    tdThumb.appendChild(img)
+
+    const tdEmptyViews = document.createElement('td')
+
+    const tdDescEditor = document.createElement('td')
+    tdDescEditor.colSpan = 2
+
+    const editorWrap = document.createElement('div')
+    editorWrap.className = 'desc-editor-wrap'
+
+    const ta = document.createElement('textarea')
+    ta.className = 'desc-editor'
+    ta.rows = 8
+    ta.placeholder = 'Sin descripción'
+    ta.value = ExportUtils.effectiveDescription(v)
+
+    const saveRow = document.createElement('div')
+    saveRow.className = 'desc-save-row'
+    const saveStatus = document.createElement('span')
+    saveStatus.className = 'desc-save-status'
+    saveRow.appendChild(saveStatus)
+
+    let debounceTimer = null
+    let hideStatusTimer = null
+    let lastSavedText = ta.value
+
+    async function persistDescription () {
+      const currentText = ta.value
+      if (currentText === lastSavedText) return
+      saveStatus.textContent = 'Guardando…'
+      saveStatus.className = 'desc-save-status'
+
+      const res = await YtCache.saveEditedDescription(v.videoId, currentText)
+      if (res && res.ok) {
+        lastSavedText = currentText
+        if (typeof res.editedDescription === 'string') {
+          v.editedDescription = res.editedDescription
+        } else {
+          delete v.editedDescription
+        }
+        renderDescCell(tdDesc, v)
+        saveStatus.textContent = 'Guardado ✓'
+        saveStatus.className = 'desc-save-status saved'
+        if (hideStatusTimer) clearTimeout(hideStatusTimer)
+        hideStatusTimer = setTimeout(function () {
+          saveStatus.textContent = ''
+          saveStatus.className = 'desc-save-status'
+        }, DESC_SAVED_INDICATOR_MS)
+      } else {
+        saveStatus.textContent = 'Error al guardar'
+        saveStatus.className = 'desc-save-status'
+      }
+    }
+
+    ta.addEventListener('input', function () {
+      autoSizeTextarea(ta)
+      if (hideStatusTimer) {
+        clearTimeout(hideStatusTimer)
+        hideStatusTimer = null
+      }
+      saveStatus.textContent = 'Guardando…'
+      saveStatus.className = 'desc-save-status'
+      if (debounceTimer) clearTimeout(debounceTimer)
+      debounceTimer = setTimeout(function () {
+        debounceTimer = null
+        persistDescription()
+      }, DESC_DEBOUNCE_MS)
+    })
+
+    ta.addEventListener('blur', function () {
+      if (debounceTimer) {
+        clearTimeout(debounceTimer)
+        debounceTimer = null
+      }
+      persistDescription()
+    })
+
+    editorWrap.append(ta, saveRow)
+    tdDescEditor.appendChild(editorWrap)
+
+    trDetail.append(tdEmptyStatus, tdThumb, tdEmptyViews, tdDescEditor)
+    tbody.appendChild(trDetail)
+    textareasToResize.push(ta)
+  }
+
+  // Size textareas after DOM attachment so scrollHeight is accurate (capped at 420px)
+  if (textareasToResize.length > 0 && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(function () {
+      for (const ta of textareasToResize) {
+        if (ta.value) autoSizeTextarea(ta)
+      }
+    })
   }
 }
 

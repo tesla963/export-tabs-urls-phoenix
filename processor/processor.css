@@ -379,6 +379,84 @@ td a:hover {
     color: var(--err-text);
 }
 
+.badge-edited {
+    margin-left: 5px;
+    background: var(--surface-alt);
+    color: var(--accent);
+    border: 1px solid var(--border);
+    font-size: 10px;
+    padding: 1px 5px;
+}
+
+tr.video-row td {
+    border-bottom: none;
+    padding-bottom: 5px;
+}
+
+tr.detail-row td {
+    background: var(--surface-alt);
+    border-bottom: 2px solid var(--border);
+    padding: 8px 8px 12px;
+    vertical-align: top;
+}
+
+.detail-thumb {
+    display: block;
+    width: 100%;
+    max-width: 320px;
+    height: auto;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--input-bg);
+}
+
+.desc-editor-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.desc-editor {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 110px;
+    max-height: 420px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--input-bg);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    resize: vertical;
+    overflow-y: auto;
+}
+
+.desc-editor:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.desc-editor::placeholder {
+    color: var(--text-muted);
+    font-style: italic;
+}
+
+.desc-save-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: 16px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.desc-save-status.saved {
+    color: var(--ok-text);
+    font-weight: 600;
+}
+
 .empty-state {
     margin: 12px 0 4px 0;
     color: var(--text-muted);

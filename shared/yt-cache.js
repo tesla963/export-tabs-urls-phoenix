@@ -155,9 +155,40 @@
       capturedAt: (existing && existing.capturedAt) || Date.now(),
       exportedAt: (existing && existing.exportedAt) || null
     }
+    if (existing && typeof existing.editedDescription === 'string') {
+      record.editedDescription = existing.editedDescription
+    }
 
     const ok = await putMany({ [record.videoId]: record })
     return { saved: ok, reason: ok ? 'stored' : 'error' }
+  }
+
+  /**
+   * Read-modify-write `editedDescription` for a single video in IndexedDB.
+   * Preserves all other fields (`exportedAt`, `complete`, original `description`, etc.).
+   * If `text` matches the original `description`, removes `editedDescription` so the
+   * record is no longer marked as edited.
+   * @param {string} videoId
+   * @param {string} text
+   * @returns {Promise<{ ok: boolean, editedDescription?: string }>}
+   */
+  async function saveEditedDescription (videoId, text) {
+    if (!videoId) return { ok: false }
+    const existing = await getVideo(videoId)
+    if (!existing) return { ok: false }
+
+    const nextText = String(text ?? '')
+    const original = typeof existing.description === 'string' ? existing.description : ''
+    const updated = Object.assign({}, existing)
+
+    if (nextText === original) {
+      delete updated.editedDescription
+    } else {
+      updated.editedDescription = nextText
+    }
+
+    const ok = await putMany({ [videoId]: updated })
+    return { ok: ok, editedDescription: updated.editedDescription }
   }
 
   /**
@@ -267,6 +298,7 @@
     readAllFromIdb,
     putMany,
     saveCapturedIfNew,
+    saveEditedDescription,
     markExported,
     loadAndMigrate,
     saveHandle,
