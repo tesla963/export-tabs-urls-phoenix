@@ -637,18 +637,18 @@
 
     const lines = [
       '---',
-      'title: ' + escapeYamlString(title),
+      'title: ' + escapeYamlString(title)
+    ]
+    if (thumbUrl) {
+      lines.push('Portada: ' + thumbUrl)
+    }
+    lines.push(
       'rename_name:',
       'published: ' + (published || ''),
       'channel: ' + escapeYamlString(channel),
       'views: ' + escapeYamlString(views),
       'description: ' + escapeYamlString(summaryDescription),
-      'url: ' + canonicalUrl
-    ]
-    if (thumbUrl) {
-      lines.push('image: ' + thumbUrl)
-    }
-    lines.push(
+      'url: ' + canonicalUrl,
       'tags:',
       '  - youtube',
       '---',
