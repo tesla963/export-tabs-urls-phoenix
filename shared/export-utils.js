@@ -13,6 +13,7 @@
   'use strict'
 
   const YT_VIDEO_ID_RE = /^[a-zA-Z0-9_-]{11}$/
+  const OBSIDIAN_DESCRIPTION_SUMMARY_LIMIT = 600
 
   /**
    * Escape HTML special characters (&, <, >, ", ').
@@ -604,6 +605,49 @@
   }
 
   /**
+   * Build a clean single-line frontmatter summary bounded strictly to `maxLen` characters
+   * (including the trailing `…` when truncated).
+   * Prefers a sentence boundary in the last ~25% of the budget, otherwise falls back to
+   * a word boundary so words are never split mid-word.
+   * @param {string} text
+   * @param {number} [maxLen=OBSIDIAN_DESCRIPTION_SUMMARY_LIMIT]
+   * @returns {string}
+   */
+  function truncateSummary (text, maxLen) {
+    const limit = typeof maxLen === 'number' && maxLen > 1 ? maxLen : OBSIDIAN_DESCRIPTION_SUMMARY_LIMIT
+    const normalized = String(text ?? '').replace(/\s+/g, ' ').trim()
+    if (normalized.length <= limit) return normalized
+
+    // Reserve 1 char for the ellipsis so total length stays <= limit
+    const budget = limit - 1
+    let slice = normalized.slice(0, budget)
+
+    // If the character right after `budget` isn't whitespace, step back to the last word boundary
+    if (!/\s/.test(normalized.charAt(budget))) {
+      const lastSpace = slice.lastIndexOf(' ')
+      if (lastSpace > Math.floor(budget * 0.5)) {
+        slice = slice.slice(0, lastSpace)
+      }
+    }
+
+    // Prefer a clean sentence end (. ! ?) if one exists in the last ~25% of the budget
+    const minSentenceIdx = Math.floor(budget * 0.75)
+    let sentenceEnd = -1
+    for (let i = slice.length - 1; i >= minSentenceIdx; i--) {
+      const ch = slice[i]
+      if ((ch === '.' || ch === '!' || ch === '?') && (i === slice.length - 1 || slice[i + 1] === ' ')) {
+        sentenceEnd = i + 1
+        break
+      }
+    }
+    if (sentenceEnd !== -1) {
+      return slice.slice(0, sentenceEnd).trim() + '…'
+    }
+
+    return slice.replace(/[\s,;:\-–—]+$/, '').trim() + '…'
+  }
+
+  /**
    * Render a YouTube video as an Obsidian Markdown note matching Jorge's Web Clipper schema:
    * - YAML frontmatter: title, tags (empty), rename_name, description, url, portada (if videoId), published, channel, views
    * - Body: # Title, ![miniatura](...) (if videoId), Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
@@ -631,9 +675,7 @@
       (resolvedId ? 'https://www.youtube.com/watch?v=' + resolvedId : '')
     const thumbUrl = resolvedId ? youtubeThumbnailUrl(resolvedId) : ''
     const fullDescription = effectiveDescription(video).trim()
-    const summaryDescription = fullDescription.length > 400
-      ? fullDescription.slice(0, 400).trim() + '…'
-      : fullDescription
+    const summaryDescription = truncateSummary(fullDescription, OBSIDIAN_DESCRIPTION_SUMMARY_LIMIT)
 
     const lines = [
       '---',
@@ -834,6 +876,7 @@
     normalizeYouTubeCacheEntry,
     isBlackboxReady,
     effectiveDescription,
+    truncateSummary,
     youtubeThumbnailUrl,
     formatCsv,
     formatJson,
