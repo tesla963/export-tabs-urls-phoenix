@@ -605,7 +605,7 @@
 
   /**
    * Render a YouTube video as an Obsidian Markdown note matching Jorge's Web Clipper schema:
-   * - YAML frontmatter: title, tags, rename_name, url, portada (if videoId), published, channel, views, description
+   * - YAML frontmatter: title, rename_name, description, url, portada (if videoId), published, channel, views
    * - Body: # Title, ![miniatura](...) (if videoId), Canal / Publicado / Vistas / Enlace, and ## Descripción (FULL untruncated)
    * Uses `effectiveDescription(video)` so user edits take precedence over the original description.
    * @param {{ videoId?: string, title?: string, url?: string, published?: string|null, channel?: string|null, views?: string|null, description?: string|null, editedDescription?: string }} video
@@ -638,9 +638,8 @@
     const lines = [
       '---',
       'title: ' + escapeYamlString(title),
-      'tags:',
-      '  - youtube',
       'rename_name:',
+      'description: ' + escapeYamlString(summaryDescription),
       'url: ' + canonicalUrl
     ]
     if (thumbUrl) {
@@ -650,7 +649,6 @@
       'published: ' + (published || ''),
       'channel: ' + escapeYamlString(channel),
       'views: ' + escapeYamlString(views),
-      'description: ' + escapeYamlString(summaryDescription),
       '---',
       '# ' + title,
       ''
