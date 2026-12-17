@@ -640,7 +640,7 @@
       'title: ' + escapeYamlString(title)
     ]
     if (thumbUrl) {
-      lines.push('Portada: ' + thumbUrl)
+      lines.push('portada: ' + thumbUrl)
     }
     lines.push(
       'rename_name:',
